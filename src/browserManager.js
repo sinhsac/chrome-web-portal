@@ -332,10 +332,10 @@ class BrowserManager extends EventEmitter {
       // Ensure any lingering previous Chrome instance using this profile has fully flushed & released port 9229
       for (let i = 0; i < 15; i++) {
         try {
-          execFileSync('pgrep', ['-f', `--user-data-dir=${this.profileDir}`], { stdio: 'ignore' });
+          execFileSync('pgrep', ['-f', '--', `user-data-dir=${this.profileDir}`], { stdio: 'ignore' });
           if (i === 5) {
             try {
-              execFileSync('pkill', ['-TERM', '-f', `--user-data-dir=${this.profileDir}`], { stdio: 'ignore' });
+              execFileSync('pkill', ['-TERM', '-f', '--', `user-data-dir=${this.profileDir}`], { stdio: 'ignore' });
             } catch {}
           }
           await new Promise((r) => setTimeout(r, 250));
@@ -415,7 +415,7 @@ class BrowserManager extends EventEmitter {
     } else {
       // Kill any external chrome holding our profile
       try {
-        execFileSync('pkill', ['-f', `--user-data-dir=${this.profileDir}`], { stdio: 'ignore' });
+        execFileSync('pkill', ['-f', '--', `user-data-dir=${this.profileDir}`], { stdio: 'ignore' });
       } catch {}
       await new Promise((r) => setTimeout(r, 1000));
     }
