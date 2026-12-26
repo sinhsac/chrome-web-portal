@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=20261226-m3" />
+  <link rel="stylesheet" href="/styles.css?v=20261226-m5" />
 </head>
 <body>
   <!-- Optional PIN Auth Overlay -->
@@ -48,7 +48,10 @@
         <section class="side-section">
           <div class="side-section-head">
             <span>🟢 TAB ĐANG MỞ (<span id="openTabsCount">0</span>)</span>
-            <button id="sideNewTabBtn" class="mini-btn" title="Mở tab Google mới">+ Tab</button>
+            <div style="display:flex;gap:4px">
+              <button id="sideCloseAllTabsBtn" class="mini-btn danger" title="Đóng tất cả các tab">Đóng hết</button>
+              <button id="sideNewTabBtn" class="mini-btn" title="Mở tab Google mới">+ Tab</button>
+            </div>
           </div>
           <div id="sidebarTabsList" class="side-list"></div>
         </section>
@@ -137,10 +140,27 @@
         </div>
       </header>
 
+      <!-- Always-Visible Active Recording Control Banner (Shows across Chat, Live, Gallery, Schedules!) -->
+      <div id="activeRecBanner" class="active-rec-banner hidden">
+        <div class="rec-banner-info">
+          <span class="rec-live-pulse"></span>
+          <strong id="recBannerTimer">ĐANG QUAY 00:00</strong>
+          <span id="recBannerMeta" class="rec-banner-meta">Full 1920×1080</span>
+        </div>
+        <div class="rec-banner-actions">
+          <button type="button" id="recBannerViewBtn" class="rec-banner-btn ghost">🖥️ Xem khung</button>
+          <button type="button" id="recBannerStopBtn" class="rec-banner-btn stop">⏹ DỪNG &amp; LƯU</button>
+          <button type="button" id="recBannerCancelBtn" class="rec-banner-btn cancel" title="Huỷ bỏ không lưu video này">🗑 Huỷ</button>
+        </div>
+      </div>
+
       <!-- Workspace Panels -->
       <main id="workspaceGrid" class="workspace-grid">
         <!-- VIEW 1: CHAT & SESSION CARDS -->
         <section id="view-chat" class="view-panel active">
+          <!-- Instant Open Tabs Bar right inside Chat for 1-Tap Tab Closing & Switching -->
+          <div id="chatOpenTabsBar" class="chat-tabs-bar"></div>
+
           <div class="chat-scroll-area">
             <div id="chatMessages" class="chat-messages"></div>
             <button id="scrollBottomBtn" class="scroll-bottom-btn hidden" title="Cuộn xuống tin nhắn mới nhất">↓</button>
@@ -294,6 +314,15 @@
             <div id="liveEmptyHint" class="live-overlay-hint">
               Đang kết nối luồng hình ảnh trực tiếp từ Chrome (:99)...<br />
               <small>Chạm/Click vào ô đăng nhập để gõ tài khoản, hoặc bấm <b>✂️ Vùng Record</b> để khoanh vùng quay video</small>
+            </div>
+
+            <!-- Floating Crop Quick-Action Pill (Appears right on screen when a Crop Region is selected!) -->
+            <div id="cropQuickBar" class="crop-quick-bar hidden">
+              <span id="cropQuickLabel" class="crop-quick-lbl">✂ 640×400</span>
+              <button type="button" id="cropStartRecBtn" class="crop-act-btn rec">🔴 Quay vùng này</button>
+              <button type="button" id="cropSnapNowBtn" class="crop-act-btn">📸 Chụp</button>
+              <button type="button" id="cropRedrawBtn" class="crop-act-btn">✂️ Vẽ lại</button>
+              <button type="button" id="cropClearQuickBtn" class="crop-act-btn danger">✕ Bỏ</button>
             </div>
 
             <!-- Mobile Thumb Floating Scroll Controls -->
@@ -474,6 +503,6 @@
   </div>
 
   <div id="toastContainer" class="toast-container"></div>
-  <script src="/app.js?v=20261226-m3"></script>
+  <script src="/app.js?v=20261226-m5"></script>
 </body>
 </html>

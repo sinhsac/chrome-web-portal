@@ -425,14 +425,10 @@ async function handleChatInput(rawInput, options = {}) {
   }
 
   if (lower === '/close all') {
-    const tabs = await browser.cdp.listPages();
-    for (const t of tabs) {
-      await browser.cdp.closeTab(t.id);
-    }
-    await browser.syncTabs();
+    await browser.closeAllTabs();
     const msg = store.addMessage({
       role: 'assistant',
-      text: `🧹 Đã đóng tất cả **${tabs.length} tab** và đưa Chrome về trang trắng sẵn sàng.`,
+      text: '🧹 Đã đóng tất cả các tab và đưa Chrome về trang trắng sẵn sàng.',
     });
     broadcast('chatMessage', msg);
     return msg;
@@ -670,6 +666,15 @@ app.post('/api/tabs/:id/scroll', requireAuth, async (req, res) => {
   }
 });
 
+app.post('/api/tabs/close-all', requireAuth, async (req, res) => {
+  try {
+    const result = await browser.closeAllTabs();
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.delete('/api/tabs/:id', requireAuth, async (req, res) => {
   try {
     const result = await browser.closeSessionOrTab({ targetId: req.params.id });
@@ -775,6 +780,13 @@ app.get('/api/record/status', requireAuth, (req, res) => {
 
 app.post('/api/record/start', requireAuth, async (req, res) => {
   try {
+    if (mediaService.recording) {
+      return res.status(409).json({
+        error: 'Đang có phiên quay video đang chạy',
+        alreadyRecording: true,
+        status: mediaService.getRecordingStatus(),
+      });
+    }
     const status = await mediaService.startRecording({
       maxDurationSec: Number(req.body?.maxDurationSec) || 0,
       fps: req.body?.fps,
@@ -783,14 +795,23 @@ app.post('/api/record/start', requireAuth, async (req, res) => {
     });
     res.json({ ok: true, status });
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    res.status(400).json({ error: err.message, status: mediaService.getRecordingStatus() });
   }
 });
 
 app.post('/api/record/stop', requireAuth, async (req, res) => {
   try {
     const media = await mediaService.stopRecording();
-    res.json({ ok: true, media });
+    res.json({ ok: true, media, status: mediaService.getRecordingStatus() });
+  } catch (err) {
+    res.status(500).json({ error: err.message, status: mediaService.getRecordingStatus() });
+  }
+});
+
+app.post('/api/record/cancel', requireAuth, async (req, res) => {
+  try {
+    const result = await mediaService.cancelRecording();
+    res.json({ ok: true, ...result, status: mediaService.getRecordingStatus() });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

@@ -116,6 +116,7 @@ class CDPClient extends EventEmitter {
     this.screencastConn = null;
     this.screencastTargetId = null;
     this.screencastWanted = false;
+    this.recentlyClosed = new Map(); // targetId -> expireTimestampMs
   }
 
   async _fetchJson(pathname, method = 'GET', timeoutMs = 4000) {
@@ -151,10 +152,17 @@ class CDPClient extends EventEmitter {
   }
 
   async listPages() {
+    const now = Date.now();
+    for (const [id, exp] of this.recentlyClosed) {
+      if (now > exp) this.recentlyClosed.delete(id);
+    }
     const list = await this._fetchJson('/json/list', 'GET', 3000);
     if (!Array.isArray(list)) return [];
     const pages = list.filter(
-      (t) => t.type === 'page' && !String(t.url || '').startsWith('devtools://')
+      (t) =>
+        t.type === 'page' &&
+        !this.recentlyClosed.has(t.id) &&
+        !String(t.url || '').startsWith('devtools://')
     );
     if (pages.length > 0 && (!this.activeTargetId || !pages.some((p) => p.id === this.activeTargetId))) {
       this.activeTargetId = pages[0].id;
@@ -220,15 +228,26 @@ class CDPClient extends EventEmitter {
   }
 
   async closeTab(targetId) {
+    if (!targetId) return this.listPages();
     const pages = await this.listPages();
-    // Keep at least one tab open so Chrome headed window stays alive
+    // Keep at least one blank tab open so Chrome headed window stays alive on X11
     if (pages.length <= 1 && pages[0] && pages[0].id === targetId) {
       await this.createTab('about:blank', true);
     }
-    await this._fetchJson(`/json/close/${targetId}`, 'GET', 4000);
+    this.recentlyClosed.set(targetId, Date.now() + 6000);
+    if (this.screencastTargetId === targetId) {
+      await this._closeScreencastConn();
+    }
+    try {
+      await this._fetchJson(`/json/close/${targetId}`, 'GET', 4000);
+    } catch {
+      // ignore if already closed
+    }
     const remaining = await this.listPages();
     if (remaining.length > 0 && !remaining.some((p) => p.id === this.activeTargetId)) {
       await this.activateTab(remaining[0].id);
+    } else if (this.screencastWanted && remaining.length > 0) {
+      this.startScreencast(this.activeTargetId).catch(() => {});
     }
     return remaining;
   }

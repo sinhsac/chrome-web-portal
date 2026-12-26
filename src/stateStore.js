@@ -204,19 +204,9 @@ class StateStore {
         if (t.title) ses.title = t.title;
         if (t.faviconUrl) ses.favicon = t.faviconUrl;
       } else if (ses.status === 'open') {
-        // Check if a tab matches exact URL without a claimed targetId
-        const matchingTab = tabs.find(
-          (t) => t.url === ses.url && !this.state.sessions.some((other) => other.targetId === t.id)
-        );
-        if (matchingTab) {
-          ses.targetId = matchingTab.id;
-          ses.status = 'open';
-          if (matchingTab.title) ses.title = matchingTab.title;
-        } else {
-          ses.status = 'closed';
-          ses.targetId = null;
-          ses.closedAt = ses.closedAt || now;
-        }
+        ses.status = 'closed';
+        ses.targetId = null;
+        ses.closedAt = ses.closedAt || now;
       }
     }
 

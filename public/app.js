@@ -25,6 +25,7 @@
     media: [],
     schedules: [],
     recording: { active: false },
+    recBusy: false,
     storage: null,
     status: null,
     settings: {},
@@ -165,7 +166,10 @@
       throw new Error('Cần xác thực mã PIN');
     }
     if (!res.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
+      const err = new Error(data.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      err.data = data;
+      throw err;
     }
     return data;
   }
@@ -205,6 +209,13 @@
           $('authModal').classList.remove('hidden');
           return;
         }
+        if (msg.type === 'hello') {
+          if (msg.payload?.recording) {
+            state.recording = msg.payload.recording;
+            renderRecordingHeader();
+          }
+          return;
+        }
         if (msg.type === 'liveFrame') {
           const p = msg.payload;
           state.liveFrameWidth = p.width || 1920;
@@ -235,6 +246,7 @@
         } else if (msg.type === 'recordingStatus') {
           state.recording = msg.payload || { active: false };
           renderRecordingHeader();
+          refreshChatSessionBadges();
         } else if (msg.type === 'mediaCreated') {
           const m = msg.payload.media;
           if (m && !state.media.some((x) => x.id === m.id)) {
@@ -274,6 +286,7 @@
       p.classList.toggle('active', p.id === `view-${viewName}`);
     });
     syncLiveSubscription();
+    renderRecordingHeader();
     closeMobileSidebar();
   }
 
@@ -288,24 +301,114 @@
   }
 
   // ---- Renderers ----
+  // ---- Unified Recording Actions (Start / Stop / Cancel with Instant UI Sync) ----
+  async function startRecordingFlow(customDurationSec = null) {
+    if (state.recBusy) return;
+    if (state.recording && state.recording.active) {
+      return stopRecordingFlow();
+    }
+    state.recBusy = true;
+    renderRecordingHeader();
+    try {
+      const maxDurationSec =
+        customDurationSec !== null ? customDurationSec : Number($('recDurationSelect').value) || 0;
+      const res = await api('/api/record/start', {
+        method: 'POST',
+        body: { maxDurationSec },
+      });
+      state.recording = res.status || { active: true, elapsedSec: 0 };
+      renderRecordingHeader();
+      refreshChatSessionBadges();
+      drawOverlayCanvas();
+      const regMsg = state.recording.region
+        ? `vùng ${state.recording.region.width}×${state.recording.region.height}`
+        : 'toàn màn hình';
+      toast(`🔴 Đang quay ${regMsg}! Bấm "⏹ DỪNG & LƯU" trên thanh đỏ bất kỳ lúc nào.`);
+    } catch (err) {
+      if (err.data && err.data.status) {
+        state.recording = err.data.status;
+        renderRecordingHeader();
+        refreshChatSessionBadges();
+        toast('ℹ️ Đã đồng bộ phiên đang quay — bấm nút "⏹ DỪNG & LƯU" trên thanh đỏ để dừng!');
+      } else {
+        toast(`Lỗi quay: ${err.message}`);
+      }
+    } finally {
+      state.recBusy = false;
+      renderRecordingHeader();
+    }
+  }
+
+  async function stopRecordingFlow() {
+    if (state.recBusy) return;
+    state.recBusy = true;
+    const stopBtn = $('recBannerStopBtn');
+    if (stopBtn) stopBtn.textContent = '⏳ Đang lưu MP4...';
+    $('recBtnLabel').textContent = 'Đang lưu...';
+    try {
+      const res = await api('/api/record/stop', { method: 'POST' });
+      state.recording = res.status || { active: false };
+      renderRecordingHeader();
+      refreshChatSessionBadges();
+      drawOverlayCanvas();
+      toast('🎬 Đã lưu video MP4 vào khung Chat & Thư viện!');
+    } catch (err) {
+      toast(`Lỗi dừng quay: ${err.message}`);
+    } finally {
+      state.recBusy = false;
+      if (stopBtn) stopBtn.textContent = '⏹ DỪNG & LƯU';
+      renderRecordingHeader();
+    }
+  }
+
+  async function cancelRecordingFlow() {
+    if (state.recBusy) return;
+    state.recBusy = true;
+    try {
+      const res = await api('/api/record/cancel', { method: 'POST' });
+      state.recording = res.status || { active: false };
+      renderRecordingHeader();
+      refreshChatSessionBadges();
+      drawOverlayCanvas();
+      toast('🗑 Đã huỷ phiên quay video');
+    } catch (err) {
+      toast(`Lỗi huỷ quay: ${err.message}`);
+    } finally {
+      state.recBusy = false;
+      renderRecordingHeader();
+    }
+  }
+
   function renderRecordingHeader() {
     const btn = $('recToggleBtn');
     const lbl = $('recBtnLabel');
     const sel = $('recDurationSelect');
-    if (state.recording && state.recording.active) {
+    const banner = $('activeRecBanner');
+    const isRec = Boolean(state.recording && state.recording.active);
+
+    if (isRec) {
       btn.classList.add('recording');
       const dur = formatDuration(state.recording.elapsedSec || 0);
       const max =
         state.recording.maxDurationSec > 0 ? `/${formatDuration(state.recording.maxDurationSec)}` : '';
-      const regTxt = state.recording.region
-        ? ` (${state.recording.region.width}×${state.recording.region.height})`
-        : '';
-      lbl.textContent = `REC ${dur}${max}${regTxt}`;
+      lbl.textContent = state.recBusy ? 'Đang lưu...' : `⏹ Dừng ${dur}`;
       sel.disabled = true;
+
+      if (banner) {
+        banner.classList.remove('hidden');
+        $('recBannerTimer').textContent = `ĐANG QUAY ${dur}${max}`;
+        const regTxt = state.recording.region
+          ? `✂ ${state.recording.region.width}×${state.recording.region.height}`
+          : 'Full 1920×1080';
+        const sizeTxt = state.recording.currentBytes ? ` · ${formatBytes(state.recording.currentBytes)}` : '';
+        $('recBannerMeta').textContent = `${regTxt}${sizeTxt}`;
+        $('recBannerViewBtn').classList.toggle('hidden', state.currentView === 'live');
+      }
     } else {
       btn.classList.remove('recording');
       lbl.textContent = state.recordRegion ? 'Quay Vùng' : 'Quay';
       sel.disabled = false;
+      if (banner) banner.classList.add('hidden');
     }
     renderRegionUi();
   }
@@ -317,6 +420,8 @@
     const topLbl = $('topRegionLabel');
     const clearBtn = $('clearRegionBtn');
     const snapRegBtn = $('snapRegionBtn');
+    const quickBar = $('cropQuickBar');
+    const isRec = Boolean(state.recording && state.recording.active);
 
     if (r) {
       const txt = `Vùng: ${r.width}×${r.height} @ (${r.x},${r.y})`;
@@ -328,6 +433,15 @@
       if (topLbl) topLbl.textContent = `${r.width}×${r.height}`;
       if (clearBtn) clearBtn.classList.toggle('hidden', !state.recordRegion);
       if (snapRegBtn) snapRegBtn.classList.toggle('hidden', !state.recordRegion);
+
+      if (quickBar) {
+        // Show floating quick bar whenever a saved crop region exists and we aren't actively dragging
+        const showQuick = Boolean(state.recordRegion && !state.dragCropRect && !isRec);
+        quickBar.classList.toggle('hidden', !showQuick);
+        if (showQuick && $('cropQuickLabel')) {
+          $('cropQuickLabel').textContent = `✂ ${state.recordRegion.width}×${state.recordRegion.height}`;
+        }
+      }
     } else {
       if (badge) {
         badge.textContent = `Full ${state.screenWidth}×${state.screenHeight}`;
@@ -337,6 +451,7 @@
       if (topLbl) topLbl.textContent = 'Toàn màn hình';
       if (clearBtn) clearBtn.classList.add('hidden');
       if (snapRegBtn) snapRegBtn.classList.add('hidden');
+      if (quickBar) quickBar.classList.add('hidden');
     }
   }
 
@@ -372,6 +487,31 @@
     $('openTabsCount').textContent = state.tabs.length;
     if ($('mobileTabsDot')) $('mobileTabsDot').textContent = state.tabs.length;
 
+    // Chat Top Open Tabs Strip (1-Tap Close & Switch directly inside Chat!)
+    const chatBar = $('chatOpenTabsBar');
+    if (chatBar) {
+      const meaningfulTabs = state.tabs.filter((t) => t.url && t.url !== 'about:blank');
+      if (meaningfulTabs.length === 0) {
+        chatBar.classList.add('hidden');
+      } else {
+        chatBar.classList.remove('hidden');
+        chatBar.innerHTML =
+          `<span class="chat-tabs-label">🟢 Tab (${meaningfulTabs.length}):</span>` +
+          meaningfulTabs
+            .map(
+              (t) => `
+            <div class="chat-tab-pill ${t.active ? 'active' : ''}" data-act="focus-tab-live" data-id="${escapeHtml(t.id)}" title="Chạm để xem Tab, bấm ✕ để đóng ngay">
+              <span class="chat-tab-pill-title">${escapeHtml(t.title || t.url)}</span>
+              <button type="button" class="tab-close-hit" data-act="close-tab" data-id="${escapeHtml(t.id)}" title="Đóng tab này">✕</button>
+            </div>`
+            )
+            .join('') +
+          (meaningfulTabs.length > 1
+            ? `<button type="button" class="mini-btn danger" data-act="close-all-tabs" style="flex-shrink:0">🧹 Đóng hết</button>`
+            : '');
+      }
+    }
+
     // Sidebar Open Tabs
     const sideTabs = $('sidebarTabsList');
     sideTabs.innerHTML =
@@ -385,8 +525,8 @@
           <div class="side-item-sub">${escapeHtml(t.url)}</div>
         </div>
         <div class="side-item-actions">
-          <button class="mini-btn" data-act="reload-tab" data-id="${escapeHtml(t.id)}" title="Tải lại">↻</button>
-          <button class="mini-btn danger" data-act="close-tab" data-id="${escapeHtml(t.id)}" title="Đóng tab">✕</button>
+          <button type="button" class="mini-btn" data-act="reload-tab" data-id="${escapeHtml(t.id)}" title="Tải lại">↻</button>
+          <button type="button" class="tab-close-hit" data-act="close-tab" data-id="${escapeHtml(t.id)}" title="Đóng tab">✕</button>
         </div>
       </div>`
         )
@@ -482,20 +622,19 @@
           </div>
         </div>
         <div class="session-actions">
-          <button class="mini-btn" data-act="view-live-session" data-id="${escapeHtml(liveSes.id)}">🖱️ Click &amp; Login / Live</button>
-          <button class="mini-btn" data-act="crop-live-session" data-id="${escapeHtml(liveSes.id)}">✂️ Chọn vùng Record</button>
-          <button class="mini-btn" data-act="reopen-session" data-id="${escapeHtml(liveSes.id)}">${
-      isOpen ? '👁️ Chuyển tới Tab' : '🔄 Mở lại Tab'
-    }</button>
           ${
             isOpen
-              ? `<button class="mini-btn danger" data-act="close-session" data-id="${escapeHtml(liveSes.id)}">✕ Đóng Tab</button>`
-              : ''
+              ? `<button type="button" class="mini-btn danger" data-act="close-session" data-id="${escapeHtml(liveSes.id)}">✕ Đóng Tab</button>`
+              : `<button type="button" class="mini-btn active-accent" data-act="reopen-session" data-id="${escapeHtml(liveSes.id)}">🔄 Mở lại Tab</button>`
           }
-          <button class="mini-btn" data-act="snap-now">📸 Chụp ảnh</button>
-          <button class="mini-btn" data-act="rec-now">🔴 Quay video</button>
-          <button class="mini-btn" data-act="sched-url" data-url="${escapeHtml(liveSes.url)}">⏱️ Chụp định kỳ</button>
-          <button class="mini-btn" data-act="bookmark-url" data-url="${escapeHtml(liveSes.url)}" data-title="${escapeHtml(
+          <button type="button" class="mini-btn" data-act="view-live-session" data-id="${escapeHtml(liveSes.id)}">🖱️ Click &amp; Login</button>
+          <button type="button" class="mini-btn ${state.recording?.active ? 'danger' : ''}" data-act="rec-now">${
+      state.recording?.active ? '⏹ Dừng & Lưu Video' : '🔴 Quay video'
+    }</button>
+          <button type="button" class="mini-btn" data-act="crop-live-session" data-id="${escapeHtml(liveSes.id)}">✂️ Chọn vùng</button>
+          <button type="button" class="mini-btn" data-act="snap-now">📸 Chụp</button>
+          <button type="button" class="mini-btn" data-act="sched-url" data-url="${escapeHtml(liveSes.url)}">⏱️ Định kỳ</button>
+          <button type="button" class="mini-btn" data-act="bookmark-url" data-url="${escapeHtml(liveSes.url)}" data-title="${escapeHtml(
       liveSes.title || ''
     )}">⭐ Lưu</button>
         </div>
@@ -1365,26 +1504,58 @@
       }
     });
 
-    $('recToggleBtn').addEventListener('click', async () => {
-      try {
-        if (state.recording && state.recording.active) {
-          toast('⏹️ Đang hoàn tất & đóng gói file MP4...');
-          await api('/api/record/stop', { method: 'POST' });
-          toast('🎬 Video đã lưu vào Thư viện & khung Chat!');
-        } else {
-          const maxDurationSec = Number($('recDurationSelect').value) || 0;
-          await api('/api/record/start', {
-            method: 'POST',
-            body: { maxDurationSec },
-          });
-          toast('🔴 Đang quay video màn hình Chrome chạy ngầm!');
-        }
-      } catch (err) {
-        toast(err.message);
+    $('recToggleBtn').addEventListener('click', () => {
+      if (state.recording && state.recording.active) stopRecordingFlow();
+      else startRecordingFlow();
+    });
+
+    // Global Active Recording Banner buttons
+    $('recBannerStopBtn')?.addEventListener('click', () => stopRecordingFlow());
+    $('recBannerCancelBtn')?.addEventListener('click', () => cancelRecordingFlow());
+    $('recBannerViewBtn')?.addEventListener('click', () => switchView('live'));
+
+    // Floating Crop Quick-Action Bar buttons
+    $('cropStartRecBtn')?.addEventListener('click', () => startRecordingFlow());
+    $('cropSnapNowBtn')?.addEventListener('click', async () => {
+      if (!state.recordRegion) return;
+      toast('📸 Đang chụp ảnh vùng đã chọn...');
+      await api('/api/capture/screenshot', {
+        method: 'POST',
+        body: { mode: 'region', region: state.recordRegion, postToChat: true },
+      });
+      toast('✅ Đã gửi ảnh vùng chọn vào khung Chat!');
+    });
+    $('cropRedrawBtn')?.addEventListener('click', () => {
+      setCanvasTool('crop');
+      toast('✂️ Kéo lại trên khung hình để chọn vùng mới');
+    });
+    $('cropClearQuickBtn')?.addEventListener('click', () => saveRecordRegion(null));
+
+    // Re-sync recording & tabs whenever user unlocks phone or switches back to browser tab
+    document.addEventListener('visibilitychange', async () => {
+      if (document.visibilityState === 'visible') {
+        try {
+          const rec = await api('/api/record/status');
+          state.recording = rec || { active: false };
+          renderRecordingHeader();
+          const tRes = await api('/api/tabs');
+          if (tRes.tabs) state.tabs = tRes.tabs;
+          if (tRes.sessions) state.sessions = tRes.sessions;
+          renderTabsAndSessions();
+          refreshChatSessionBadges();
+        } catch {}
       }
     });
 
     // Sidebar & Live Tab Strip buttons
+    $('sideCloseAllTabsBtn')?.addEventListener('click', async () => {
+      const res = await api('/api/tabs/close-all', { method: 'POST' });
+      if (res.tabs) state.tabs = res.tabs;
+      if (res.sessions) state.sessions = res.sessions;
+      renderTabsAndSessions();
+      refreshChatSessionBadges();
+      toast('🧹 Đã đóng tất cả các tab');
+    });
     $('sideNewTabBtn').addEventListener('click', async () => {
       await api('/api/tabs/open', { method: 'POST', body: { url: 'https://www.google.com', newTab: true } });
     });
@@ -1578,16 +1749,56 @@
           ev.stopPropagation();
           await api(`/api/tabs/${encodeURIComponent(id)}/activate`, { method: 'POST' });
           closeMobileSidebar();
+        } else if (act === 'focus-tab-live') {
+          ev.stopPropagation();
+          await api(`/api/tabs/${encodeURIComponent(id)}/activate`, { method: 'POST' });
+          if (window.innerWidth > 1024 && state.currentView === 'chat') {
+            if (!state.splitLive) toggleSplitLive();
+          } else {
+            switchView('live');
+          }
         } else if (act === 'reload-tab') {
           ev.stopPropagation();
           await api(`/api/tabs/${encodeURIComponent(id)}/reload`, { method: 'POST' });
           toast('↻ Đã tải lại tab');
         } else if (act === 'close-tab') {
           ev.stopPropagation();
-          await api(`/api/tabs/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          // Optimistic instant UI removal
+          state.tabs = state.tabs.filter((t) => t.id !== id);
+          state.sessions.forEach((s) => {
+            if (s.targetId === id) {
+              s.status = 'closed';
+              s.targetId = null;
+            }
+          });
+          renderTabsAndSessions();
+          refreshChatSessionBadges();
+          const res = await api(`/api/tabs/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          if (res.tabs) state.tabs = res.tabs;
+          if (res.sessions) state.sessions = res.sessions;
+          renderTabsAndSessions();
+          refreshChatSessionBadges();
+          toast('✕ Đã đóng tab');
+        } else if (act === 'close-all-tabs') {
+          ev.stopPropagation();
+          const res = await api('/api/tabs/close-all', { method: 'POST' });
+          if (res.tabs) state.tabs = res.tabs;
+          if (res.sessions) state.sessions = res.sessions;
+          renderTabsAndSessions();
+          refreshChatSessionBadges();
+          toast('🧹 Đã đóng tất cả các tab');
         } else if (act === 'reopen-session') {
           ev.stopPropagation();
-          await api(`/api/sessions/${encodeURIComponent(id)}/reopen`, { method: 'POST' });
+          const res = await api(`/api/sessions/${encodeURIComponent(id)}/reopen`, { method: 'POST' });
+          if (res.session) {
+            const idx = state.sessions.findIndex((s) => s.id === res.session.id);
+            if (idx !== -1) state.sessions[idx] = res.session;
+          }
+          const tRes = await api('/api/tabs');
+          if (tRes.tabs) state.tabs = tRes.tabs;
+          if (tRes.sessions) state.sessions = tRes.sessions;
+          renderTabsAndSessions();
+          refreshChatSessionBadges();
           closeMobileSidebar();
         } else if (act === 'view-live-session') {
           ev.stopPropagation();
@@ -1607,11 +1818,26 @@
             switchView('live');
           }
           setCanvasTool('crop');
-          toast('✂️ Kéo chuột trên khung hình Live để khoanh vùng cần Quay Video!');
+          toast('✂️ Kéo trên khung hình Live để khoanh vùng cần Quay Video!');
         } else if (act === 'close-session') {
           ev.stopPropagation();
-          await api(`/api/sessions/${encodeURIComponent(id)}/close`, { method: 'POST' });
-          toast('✕ Đã đóng tab của phiên này');
+          // Optimistic instant UI close
+          const targetSes = state.sessions.find((s) => s.id === id);
+          if (targetSes) {
+            if (targetSes.targetId) {
+              state.tabs = state.tabs.filter((t) => t.id !== targetSes.targetId);
+            }
+            targetSes.status = 'closed';
+            targetSes.targetId = null;
+          }
+          renderTabsAndSessions();
+          refreshChatSessionBadges();
+          const res = await api(`/api/sessions/${encodeURIComponent(id)}/close`, { method: 'POST' });
+          if (res.tabs) state.tabs = res.tabs;
+          if (res.sessions) state.sessions = res.sessions;
+          renderTabsAndSessions();
+          refreshChatSessionBadges();
+          toast('✕ Đã đóng tab');
         } else if (act === 'open-bookmark') {
           ev.stopPropagation();
           await api('/api/chat', { method: 'POST', body: { text: btn.dataset.url } });
@@ -1633,11 +1859,10 @@
           await api('/api/capture/screenshot', { method: 'POST', body: { mode: 'viewport', postToChat: true } });
           toast('📸 Đã chụp màn hình!');
         } else if (act === 'rec-now') {
-          if (!state.recording.active) {
-            await api('/api/record/start', { method: 'POST', body: { maxDurationSec: 0 } });
-            toast('🔴 Đã bắt đầu quay video!');
+          if (state.recording && state.recording.active) {
+            await stopRecordingFlow();
           } else {
-            switchView('live');
+            await startRecordingFlow();
           }
         } else if (act === 'sched-url') {
           $('schedUrl').value = btn.dataset.url || '';

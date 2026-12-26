@@ -441,27 +441,78 @@ class BrowserManager extends EventEmitter {
 
   async closeSessionOrTab({ sessionId = null, targetId = null } = {}) {
     await this.ensureChrome();
+    const currentTabs = await this.cdp.listPages();
     let tid = targetId;
     let ses = null;
+
     if (sessionId) {
       ses = this.store.state.sessions.find((s) => s.id === sessionId);
-      if (ses && ses.targetId) tid = ses.targetId;
+      if (ses) {
+        if (ses.targetId && currentTabs.some((t) => t.id === ses.targetId)) {
+          tid = ses.targetId;
+        } else if (ses.url) {
+          const byUrl = currentTabs.find((t) => t.url === ses.url);
+          if (byUrl) tid = byUrl.id;
+        }
+      }
+    } else if (tid) {
+      ses = this.store.state.sessions.find((s) => s.targetId === tid) || null;
     }
-    if (!tid) {
+
+    if (!tid && !sessionId) {
       const active = await this.cdp.getActivePage();
-      if (active) tid = active.id;
+      if (active) {
+        tid = active.id;
+        ses = this.store.state.sessions.find((s) => s.targetId === tid) || null;
+      }
     }
-    if (tid) {
-      await this.cdp.closeTab(tid);
-    }
+
     if (ses) {
       ses.status = 'closed';
       ses.targetId = null;
       ses.closedAt = new Date().toISOString();
-      this.store.scheduleSave();
     }
+
+    if (tid) {
+      await this.cdp.closeTab(tid);
+      // Mark any other session pointing to tid as closed
+      for (const other of this.store.state.sessions) {
+        if (other.targetId === tid) {
+          other.status = 'closed';
+          other.targetId = null;
+          other.closedAt = new Date().toISOString();
+        }
+      }
+    }
+
+    this.store.scheduleSave();
     const tabs = await this.syncTabs();
-    return { tabs, session: ses };
+    return { tabs, session: ses, sessions: this.store.state.sessions };
+  }
+
+  async closeAllTabs() {
+    await this.ensureChrome();
+    const tabs = await this.cdp.listPages();
+    const blank = await this.cdp.createTab('about:blank', true);
+    for (const t of tabs) {
+      if (t.id !== blank.id) {
+        this.cdp.recentlyClosed.set(t.id, Date.now() + 6000);
+        try {
+          await this.cdp._fetchJson(`/json/close/${t.id}`, 'GET', 3000);
+        } catch {}
+      }
+    }
+    const now = new Date().toISOString();
+    for (const ses of this.store.state.sessions) {
+      if (ses.status === 'open') {
+        ses.status = 'closed';
+        ses.targetId = null;
+        ses.closedAt = now;
+      }
+    }
+    this.store.scheduleSave();
+    const remaining = await this.syncTabs();
+    return { tabs: remaining, sessions: this.store.state.sessions };
   }
 
   async syncTabs() {

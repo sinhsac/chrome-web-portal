@@ -450,6 +450,21 @@ class MediaService extends EventEmitter {
     return rec.donePromise;
   }
 
+  async cancelRecording() {
+    if (!this.recording) return { cancelled: false };
+    const rec = this.recording;
+    rec.cancelled = true;
+    rec.stopping = true;
+    try {
+      rec.proc.kill('SIGKILL');
+    } catch {}
+    await new Promise((r) => setTimeout(r, 250));
+    try {
+      if (fs.existsSync(rec.absPath)) fs.unlinkSync(rec.absPath);
+    } catch {}
+    return { cancelled: true };
+  }
+
   async _finalizeRecording() {
     const rec = this.recording;
     if (!rec) return null;
@@ -465,6 +480,14 @@ class MediaService extends EventEmitter {
     }
 
     this.emit('recordingStatus', { active: false });
+
+    if (rec.cancelled) {
+      try {
+        if (fs.existsSync(rec.absPath)) fs.unlinkSync(rec.absPath);
+      } catch {}
+      if (rec.resolveStop) rec.resolveStop(null);
+      return null;
+    }
 
     if (!fs.existsSync(rec.absPath)) {
       if (rec.resolveStop) rec.resolveStop(null);
