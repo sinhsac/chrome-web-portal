@@ -18,7 +18,8 @@ All browser tabs, recordings, and scheduled capture jobs run **100% detached in 
 - **Headed Browser, Zero Monitor Required**: Runs real Google Chrome in **headed mode** on a dedicated `Xtigervnc` X11 display (`:99`, `1920x1080`, 24-bit color) with `xfwm4` — preserving full WebGL, extensions, media codecs, and authentic browser fingerprints without interfering with your physical display or XRDP sessions.
 - **Single Persistent Chrome Profile**: Uses one dedicated user profile directory (`DATA_DIR/profile`). Log into websites once via the interactive Live Screen and keep your cookies, localStorage, and authenticated sessions permanently.
 - **Zero Heavy Browser Binaries**: Talks directly to your system Google Chrome over **Chrome DevTools Protocol (CDP)** using native WebSockets — no 400 MB Puppeteer/Playwright bundle required.
-- **Detached 24/7 Recording & Visual Monitoring**: Record webinars, dashboards, live streams, or trading charts in the background to stream-ready `H.264 +faststart` MP4 files (with isolated virtual browser audio), or capture periodic snapshots and compile them into MP4 timelapses in one click.
+- **Mars Rover Telemetry & Smart Snapshot Architecture (`🛰️ Rover Snap`)**: Defaults to zero-bandwidth static `1920x1080` snapshots (auto-refreshing `+300ms` and `+1.15s` after every remote Click, Key, or Navigation) while streaming a 220-byte/sec **1Hz Mission Control Telemetry** heartbeat (`CPU`, `RAM`, FFmpeg live write `KB/s`, elapsed timer, mission countdown) for instant `0ms` command responsiveness over Wi-Fi.
+- **Autonomous Segmented Recording Missions (`/auto`, `/mission`)**: Dispatch unattended server missions that open a URL, auto-play media, record in safe auto-split MP4 chunks (e.g. every 10–30 min), and automatically close the browser tab on completion to free RAM.
 
 ---
 
@@ -139,7 +140,7 @@ Then open **`http://<your-server-lan-ip>:3456`** from any device on your network
 | `/fullsnap` | Capture a full-length scrolling webpage screenshot |
 | `/x11snap` | Capture the entire `1920x1080` X11 Chrome window (including tab bar) |
 | `/pdf` | Export the current webpage to a PDF document |
-| `/rec` / `/rec 10m` | Start detached background MP4 video recording (optional auto-stop duration) |
+| `/auto 30m <url>` / `/mission 1h <url>` | Launch an **Autonomous Rover Mission** (open URL -> auto-split MP4 recording -> auto-close tab on done) |
 | `/stop` | Stop active video recording and embed the MP4 player in chat |
 | `/every 30s [url]` | Start a background periodic screenshot schedule (supports `s`, `m`, `h`) |
 | `/every stop` | Pause all active periodic screenshot schedules |
@@ -162,7 +163,8 @@ Then open **`http://<your-server-lan-ip>:3456`** from any device on your network
 | `POST` | `/api/capture/pdf` | Print active tab to PDF |
 | `POST` | `/api/browser/input` | Dispatch remote mouse, key, or 1-click `loginFill` (`User -> Tab -> Pass -> Enter`) |
 | `POST` | `/api/record/region` | Set or clear the X11 Region-of-Interest (ROI) crop rectangle `{ x, y, width, height }` |
-| `POST` | `/api/record/start`, `/api/record/stop`, `/api/record/cancel` | Start, finalize & save, or cancel/discard detached FFmpeg MP4 screen/region + audio recording |
+| `POST` | `/api/mission/start`, `/api/mission/stop` | Dispatch or stop an autonomous multi-segment recording & auto-cleanup mission |
+| `GET` | `/api/system/telemetry` | Read real-time CPU, RAM, FFmpeg write bitrate (`KB/s`), and active mission telemetry |
 | `POST` | `/api/schedules` | Create a background periodic screenshot job |
 | `POST` | `/api/timelapse` | Build an H.264 MP4 timelapse from a screenshot series |
 | `GET` / `DELETE` | `/api/media`, `/api/media/:id` | List or delete saved recordings, screenshots, timelapses & PDFs |

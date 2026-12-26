@@ -250,13 +250,25 @@ class MediaService extends EventEmitter {
     if (!this.recording) {
       return { active: false };
     }
-    const elapsedSec = Math.max(0, Math.round((Date.now() - this.recording.startedAtMs) / 1000));
+    const nowMs = Date.now();
+    const elapsedSec = Math.max(0, Math.round((nowMs - this.recording.startedAtMs) / 1000));
     let currentBytes = 0;
     try {
       if (fs.existsSync(this.recording.absPath)) {
         currentBytes = fs.statSync(this.recording.absPath).size;
       }
     } catch {}
+
+    let writeKbps = this.recording.lastKbps || 0;
+    const dtSec = (nowMs - (this.recording.lastProbeMs || this.recording.startedAtMs)) / 1000;
+    if (dtSec >= 0.9) {
+      const dBytes = Math.max(0, currentBytes - (this.recording.lastProbeBytes || 0));
+      writeKbps = Math.round(dBytes / 1024 / dtSec);
+      this.recording.lastProbeMs = nowMs;
+      this.recording.lastProbeBytes = currentBytes;
+      this.recording.lastKbps = writeKbps;
+    }
+
     return {
       active: true,
       id: this.recording.id,
@@ -267,6 +279,7 @@ class MediaService extends EventEmitter {
       elapsedSec,
       maxDurationSec: this.recording.maxDurationSec,
       currentBytes,
+      writeKbps,
       region: this.recording.region || null,
       width: this.recording.width,
       height: this.recording.height,

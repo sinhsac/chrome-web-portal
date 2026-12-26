@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=20261227-z2" />
+  <link rel="stylesheet" href="/styles.css?v=20261227-r1" />
 </head>
 <body>
   <!-- Optional PIN Auth Overlay -->
@@ -100,7 +100,7 @@
             <button class="nav-tab active" data-view="chat">💬 Chat &amp; Phiên</button>
             <button class="nav-tab" data-view="live">🖥️ Màn hình Live</button>
             <button class="nav-tab" data-view="gallery">🎬 Thư viện <span id="mediaCountBadge" class="pill-count">0</span></button>
-            <button class="nav-tab" data-view="schedules">⏱️ Chụp định kỳ &amp; Hệ thống <span id="schedCountBadge" class="pill-count hidden">0</span></button>
+            <button class="nav-tab" data-view="schedules">🛰️ Nhiệm vụ &amp; Hệ thống <span id="schedCountBadge" class="pill-count hidden">0</span></button>
           </nav>
         </div>
 
@@ -140,6 +140,14 @@
         </div>
       </header>
 
+      <!-- Mars Rover Real-Time Mission Control Telemetry Bar -->
+      <div id="telemetryStrip" class="telemetry-strip">
+        <span class="telem-item">🛰️ <b id="telemStatusLbl">ROVER ONLINE</b></span>
+        <span class="telem-item">CPU: <b id="telemCpu">--%</b></span>
+        <span class="telem-item">RAM: <b id="telemRam">--/-- GB</b></span>
+        <span class="telem-item" id="telemMissionPill" style="display:none">🤖 <b id="telemMissionText"></b></span>
+      </div>
+
       <!-- Always-Visible Active Recording Control Banner (Shows across Chat, Live, Gallery, Schedules!) -->
       <div id="activeRecBanner" class="active-rec-banner hidden">
         <div class="rec-banner-info">
@@ -176,6 +184,7 @@
               <button type="button" class="chip" data-cmd="/fullsnap">📜 Toàn trang</button>
               <button type="button" class="chip" data-cmd="/x11snap">🖥️ Cửa sổ X11</button>
               <button type="button" class="chip" data-cmd="/rec 5m">🔴 Quay 5p</button>
+              <button type="button" class="chip" data-act="open-mission-tab">🤖 Giao việc tự hành</button>
               <button type="button" class="chip" data-cmd="/stop">⏹️ Dừng quay</button>
               <button type="button" class="chip" data-cmd="/every 30s">⏱️ Định kỳ 30s</button>
               <button type="button" class="chip" data-cmd="/reopen">🔄 Mở lại tab</button>
@@ -233,9 +242,11 @@
               <button id="navScrollUpBtn" class="icon-btn-sm hide-xs" title="Cuộn lên">▲</button>
               <button id="navScrollDownBtn" class="icon-btn-sm hide-xs" title="Cuộn xuống">▼</button>
 
-              <select id="liveModeSelect" class="mini-select" title="Chế độ hiển thị & Click">
-                <option value="cdp">⚡ Tab mượt</option>
-                <option value="x11">🖥️ X11 Full</option>
+              <select id="liveModeSelect" class="mini-select" title="Chế độ truyền hình ảnh từ Máy chủ (Mặc định Rover Tĩnh không tốn băng thông)">
+                <option value="rover" selected>🛰️ Rover Tĩnh (Siêu nhẹ)</option>
+                <option value="rover-3s">🛰️ Rover 3s/ảnh</option>
+                <option value="cdp">⚡ Stream Tab</option>
+                <option value="x11">🖥️ Stream X11</option>
               </select>
 
               <button id="toggleLoginPanelBtn" class="mini-btn active-accent" title="Ẩn/Hiện bảng hỗ trợ Đăng nhập & Bàn phím">🔑 Login</button>
@@ -319,11 +330,12 @@
               <small>Chụm 2 ngón tay (hoặc bấm <b>🔍 +</b>) để Zoom kiểu Remote Desktop, chạm để Click hoặc kéo 8 cạnh khung <b>✂️ Vùng ROI</b></small>
             </div>
 
-            <!-- Floating Remote Desktop Zoom HUD (Does NOT zoom webpage, zooms remote viewport!) -->
+            <!-- Floating Remote Desktop Zoom & Rover Snapshot Refresh HUD -->
             <div id="zoomHudBar" class="zoom-hud-bar">
               <button type="button" id="zoomOutBtn" class="zoom-hud-btn" title="Thu nhỏ khung nhìn">−</button>
               <button type="button" id="zoomResetBtn" class="zoom-hud-pct" title="Bấm để chuyển nhanh 100% ↔ 225%">🔍 100%</button>
               <button type="button" id="zoomInBtn" class="zoom-hud-btn" title="Phóng to khung nhìn Remote Desktop">+</button>
+              <button type="button" id="roverSnapRefreshBtn" class="zoom-hud-snap" title="Chụp cập nhật lại khung hình tĩnh mới nhất từ Server">📸 Ảnh mới</button>
             </div>
 
             <!-- Floating Crop Quick-Action Pill (Appears right on screen when a Crop Region is selected!) -->
@@ -364,12 +376,57 @@
           </div>
         </section>
 
-        <!-- VIEW 4: PERIODIC SCHEDULES & SYSTEM MANAGEMENT -->
+        <!-- VIEW 4: AUTONOMOUS ROVER MISSIONS, PERIODIC SCHEDULES & SYSTEM MANAGEMENT -->
         <section id="view-schedules" class="view-panel">
           <div class="panel-container two-col-layout">
-            <!-- Left: Background Periodic Auto-Capture & Timelapse -->
-            <div class="card">
-              <h3>⏱️ Tạo lịch chụp ảnh định kỳ (Chạy ngầm 24/7)</h3>
+            <!-- Left: Autonomous Robot Missions + Periodic Auto-Capture -->
+            <div class="stack-col">
+              <!-- Card 1: Autonomous Rover Video Mission -->
+              <div class="card">
+                <h3>🤖 Giao Nhiệm vụ Quay Tự hành (Mars Rover Mission)</h3>
+                <p class="muted-sm">
+                  Ra lệnh 1 lần: Robot trên máy chủ tự mở URL → chờ tải &amp; bật phát video → tự quay đúng vùng ROI (tự cắt file an toàn) → tự đóng Tab giải phóng RAM khi hoàn tất!
+                </p>
+                <form id="missionForm" class="stack-form">
+                  <div class="form-row">
+                    <label>URL mục tiêu (để trống = quay Tab hiện tại)</label>
+                    <input type="text" id="msnUrl" inputmode="url" autocapitalize="off" placeholder="VD: https://... (hoặc gõ /auto 30m <url> trong Chat)" />
+                  </div>
+                  <div class="form-grid-2">
+                    <div>
+                      <label>Tổng thời lượng quay</label>
+                      <select id="msnDuration">
+                        <option value="300">5 phút</option>
+                        <option value="900" selected>15 phút</option>
+                        <option value="1800">30 phút</option>
+                        <option value="3600">1 giờ</option>
+                        <option value="7200">2 giờ</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label>Tự chia nhỏ file MP4 an toàn</label>
+                      <select id="msnSegment">
+                        <option value="0">1 file duy nhất</option>
+                        <option value="600">Cắt mỗi 10 phút / file</option>
+                        <option value="900" selected>Cắt mỗi 15 phút / file</option>
+                        <option value="1800">Cắt mỗi 30 phút / file</option>
+                      </select>
+                    </div>
+                  </div>
+                  <label class="checkbox-line">
+                    <input type="checkbox" id="msnCloseTab" checked />
+                    <span>Tự động đóng Tab Chrome sau khi hoàn thành nhiệm vụ</span>
+                  </label>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap">
+                    <button type="submit" id="msnStartBtn" class="btn btn-primary" style="flex:1">🛰️ Phát lệnh Tự hành</button>
+                    <button type="button" id="msnStopBtn" class="btn btn-tonal hidden" style="color:var(--red)">⏹ Dừng Nhiệm vụ</button>
+                  </div>
+                </form>
+              </div>
+
+              <!-- Card 2: Periodic Auto-Capture -->
+              <div class="card">
+                <h3>⏱️ Tạo lịch chụp ảnh định kỳ (Chạy ngầm 24/7)</h3>
               <p class="muted-sm">
                 Tự động mở/giữ URL và chụp ảnh định kỳ lưu vào <code>/media/DATA/mybrowser/screenshots</code> kể cả khi bạn tắt điện thoại/máy khách.
               </p>
@@ -417,6 +474,7 @@
                 <button id="stopAllSchedBtn" class="mini-btn danger">Dừng tất cả</button>
               </div>
               <div id="schedulesList" class="schedules-list"></div>
+              </div>
             </div>
 
             <!-- Right: Storage, Chrome Profile & System Settings -->
@@ -488,8 +546,8 @@
           <span class="mob-nav-lbl">Thư viện <em id="mobMediaBadge" class="mob-badge">0</em></span>
         </button>
         <button type="button" class="mob-nav-item" data-view="schedules">
-          <span class="mob-nav-icon">⏱️</span>
-          <span class="mob-nav-lbl">Định kỳ <em id="mobSchedBadge" class="mob-badge hidden">0</em></span>
+          <span class="mob-nav-icon">🛰️</span>
+          <span class="mob-nav-lbl">Tự hành <em id="mobSchedBadge" class="mob-badge hidden">0</em></span>
         </button>
       </nav>
     </div>
@@ -513,6 +571,6 @@
   </div>
 
   <div id="toastContainer" class="toast-container"></div>
-  <script src="/app.js?v=20261227-z2"></script>
+  <script src="/app.js?v=20261227-r1"></script>
 </body>
 </html>

@@ -12,6 +12,7 @@ const { StateStore } = require('./src/stateStore');
 const { BrowserManager } = require('./src/browserManager');
 const { MediaService } = require('./src/mediaService');
 const { SchedulerService } = require('./src/schedulerService');
+const { MissionService } = require('./src/missionService');
 
 const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT) || 3456;
@@ -41,6 +42,7 @@ const browser = new BrowserManager(
 
 const mediaService = new MediaService(store, browser);
 const scheduler = new SchedulerService(store, browser, mediaService);
+const missionService = new MissionService(store, browser, mediaService);
 
 const app = express();
 const server = http.createServer(app);
@@ -111,8 +113,10 @@ app.use('/media/screenshots', requireAuth, express.static(store.dirs.screenshots
 app.use('/media/timelapses', requireAuth, express.static(store.dirs.timelapses, mediaStaticOpts));
 app.use('/media/pdfs', requireAuth, express.static(store.dirs.pdfs, mediaStaticOpts));
 
-// ---- WebSocket Broadcast & Live Screen Streaming ----
+// ---- WebSocket Broadcast, Rover Smart Snapshot & Live Screen Streaming ----
 let x11PollTimer = null;
+let roverPollTimer = null;
+let roverSnapBusy = false;
 
 function broadcast(type, payload) {
   const raw = JSON.stringify({ type, payload });
@@ -123,13 +127,95 @@ function broadcast(type, payload) {
   }
 }
 
+function getSystemTelemetry() {
+  const totalMem = os.totalmem();
+  const freeMem = os.freemem();
+  const usedMem = Math.max(0, totalMem - freeMem);
+  const load1m = os.loadavg()[0] || 0;
+  const cpuCount = os.cpus()?.length || 1;
+  return {
+    cpuPct: Math.min(100, Math.round((load1m / cpuCount) * 100)),
+    load1m: Math.round(load1m * 100) / 100,
+    ramUsedGB: Math.round((usedMem / (1024 ** 3)) * 10) / 10,
+    ramTotalGB: Math.round((totalMem / (1024 ** 3)) * 10) / 10,
+    ramPct: Math.round((usedMem / totalMem) * 100),
+    recording: mediaService.getRecordingStatus(),
+    mission: missionService.getStatus(),
+    ts: Date.now(),
+  };
+}
+
+// 1Hz Lightweight Mission Control Telemetry Heartbeat (~220 bytes/sec, zero video bloat!)
+setInterval(() => {
+  if (wss.clients.size === 0) return;
+  broadcast('telemetry', getSystemTelemetry());
+}, 1000);
+
+async function pushRoverSnapshot(targetClient = null) {
+  if (roverSnapBusy) return;
+  const recipients = [];
+  if (targetClient) {
+    if (targetClient.readyState === WebSocket.OPEN && targetClient.authed) {
+      recipients.push(targetClient);
+    }
+  } else {
+    for (const c of wss.clients) {
+      if (
+        c.readyState === WebSocket.OPEN &&
+        c.authed &&
+        c.liveSubscribed &&
+        (c.liveMode === 'rover' || c.liveMode === 'rover-3s')
+      ) {
+        recipients.push(c);
+      }
+    }
+  }
+  if (recipients.length === 0) return;
+
+  roverSnapBusy = true;
+  try {
+    // Capture sharp 1920x1080 X11 frame (1:1 pixel match with FFmpeg x11grab & native X11 clicks!)
+    const buf = await browser.captureX11JpegBuffer(3);
+    const msg = JSON.stringify({
+      type: 'liveFrame',
+      payload: {
+        mode: 'x11',
+        rover: true,
+        capturedAt: new Date().toISOString(),
+        data: buf.toString('base64'),
+        width: browser.width,
+        height: browser.height,
+        screenWidth: browser.width,
+        screenHeight: browser.height,
+        viewportBounds: { x: 0, y: 0, width: browser.width, height: browser.height },
+      },
+    });
+    for (const c of recipients) {
+      if (c.readyState === WebSocket.OPEN && c.bufferedAmount < 512 * 1024) {
+        c.send(msg);
+      }
+    }
+  } catch {
+    // ignore transient capture error
+  } finally {
+    roverSnapBusy = false;
+  }
+}
+
+function schedulePostActionRoverSnaps() {
+  setTimeout(() => pushRoverSnapshot().catch(() => {}), 300);
+  setTimeout(() => pushRoverSnapshot().catch(() => {}), 1150);
+}
+
 function updateLiveStreamingDemand() {
   let wantCdp = 0;
   let wantX11 = 0;
+  let wantRover3s = 0;
   for (const client of wss.clients) {
     if (client.readyState === WebSocket.OPEN && client.authed && client.liveSubscribed) {
-      if (client.liveMode === 'x11') wantX11++;
-      else wantCdp++;
+      if (client.liveMode === 'cdp') wantCdp++;
+      else if (client.liveMode === 'x11') wantX11++;
+      else if (client.liveMode === 'rover-3s') wantRover3s++;
     }
   }
 
@@ -137,6 +223,19 @@ function updateLiveStreamingDemand() {
     browser.cdp.startScreencast().catch(() => {});
   } else {
     browser.cdp.stopScreencast().catch(() => {});
+  }
+
+  if (wantRover3s > 0 && !roverPollTimer) {
+    roverPollTimer = setInterval(() => {
+      for (const c of wss.clients) {
+        if (c.readyState === WebSocket.OPEN && c.authed && c.liveSubscribed && c.liveMode === 'rover-3s') {
+          pushRoverSnapshot(c).catch(() => {});
+        }
+      }
+    }, 3000);
+  } else if (wantRover3s === 0 && roverPollTimer) {
+    clearInterval(roverPollTimer);
+    roverPollTimer = null;
   }
 
   if (wantX11 > 0 && !x11PollTimer) {
@@ -190,7 +289,7 @@ browser.on('screencastFrame', (frame) => {
       client.readyState === WebSocket.OPEN &&
       client.authed &&
       client.liveSubscribed &&
-      client.liveMode !== 'x11'
+      client.liveMode === 'cdp'
     ) {
       // Backpressure & Wi-Fi saturation guard: skip frame if client socket buffer is congested or < 70ms since last frame
       if (client.bufferedAmount > 256 * 1024) continue;
@@ -236,12 +335,16 @@ scheduler.on('schedulesUpdated', (schedules) => {
   broadcast('schedulesUpdated', schedules);
 });
 
+missionService.on('missionStatus', (status) => {
+  broadcast('missionStatus', status);
+});
+
 wss.on('connection', (ws, req) => {
   const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const token = urlObj.searchParams.get('token') || '';
   ws.authed = !isAuthRequired() || token === makeAuthToken(store.state.settings.pinHash);
   ws.liveSubscribed = false;
-  ws.liveMode = 'cdp';
+  ws.liveMode = 'rover';
 
   if (!ws.authed) {
     ws.send(JSON.stringify({ type: 'authRequired' }));
@@ -252,7 +355,11 @@ wss.on('connection', (ws, req) => {
   ws.send(
     JSON.stringify({
       type: 'hello',
-      payload: { recording: mediaService.getRecordingStatus() },
+      payload: {
+        recording: mediaService.getRecordingStatus(),
+        mission: missionService.getStatus(),
+        telemetry: getSystemTelemetry(),
+      },
     })
   );
 
@@ -261,10 +368,19 @@ wss.on('connection', (ws, req) => {
       const msg = JSON.parse(raw.toString());
       if (msg.type === 'subscribeLive') {
         ws.liveSubscribed = Boolean(msg.enabled);
-        ws.liveMode = msg.mode === 'x11' ? 'x11' : 'cdp';
+        const allowed = ['rover', 'rover-3s', 'cdp', 'x11'];
+        ws.liveMode = allowed.includes(msg.mode) ? msg.mode : 'rover';
         updateLiveStreamingDemand();
+        if (ws.liveSubscribed && (ws.liveMode === 'rover' || ws.liveMode === 'rover-3s')) {
+          pushRoverSnapshot(ws).catch(() => {});
+        }
+      } else if (msg.type === 'requestRoverSnap') {
+        await pushRoverSnapshot(ws);
       } else if (msg.type === 'input' && msg.action) {
         await browser.dispatchUnifiedInput(msg.action);
+        if (msg.action.type !== 'mouseMoved') {
+          schedulePostActionRoverSnaps();
+        }
       }
     } catch {
       // ignore
@@ -308,7 +424,8 @@ async function handleChatInput(rawInput, options = {}) {
         '- `/x11snap` → Chụp toàn bộ cửa sổ Chrome trên màn hình X11',
         '- `/pdf` → Lưu trang hiện tại thành file PDF',
         '- `/rec` hoặc `/rec 5m` / `/rec 30s` → Quay video màn hình chạy ngầm (tự dừng nếu có thời lượng)',
-        '- `/stop` → Dừng quay video & phát video ngay trong Chat',
+        '- `/auto 15m <url>` hoặc `/mission 30m <url>` → **Giao Nhiệm vụ Tự hành** (Tự mở URL → Quay theo vùng ROI → Tự lưu MP4 & Đóng Tab)',
+        '- `/stop` → Dừng quay video / nhiệm vụ tự hành & phát video ngay trong Chat',
         '- `/every 30s [url]` hoặc `/every 5m [url]` → Chụp ảnh định kỳ chạy ngầm',
         '- `/every stop` → Tạm dừng tất cả lịch chụp định kỳ',
         '- `/reload` | `/back` | `/forward` | `/scroll down` | `/scroll up` → Điều hướng trang hiện tại',
@@ -358,7 +475,33 @@ async function handleChatInput(rawInput, options = {}) {
     return reply;
   }
 
+  // 3b. Autonomous Rover Mission commands (/auto 15m <url> | /mission 30m [url])
+  if (lower.startsWith('/auto ') || lower.startsWith('/mission ')) {
+    const rest = text.replace(/^\/(auto|mission)\s+/i, '').trim();
+    if (rest.toLowerCase() === 'stop') {
+      await missionService.stopMission();
+      return { ok: true };
+    }
+    const parts = rest.split(/\s+/);
+    let durSec = parseDurationToSeconds(parts[0]);
+    let targetUrl = parts.slice(1).join(' ');
+    if (!durSec) {
+      durSec = 600; // default 10m if user typed /auto <url>
+      targetUrl = rest;
+    }
+    const segSec = durSec >= 1800 ? 900 : 0; // auto-split into 15m chunks if >= 30m!
+    return missionService.startMission({
+      url: targetUrl,
+      totalDurationSec: durSec,
+      segmentSec: segSec,
+      closeTabOnDone: true,
+    });
+  }
+
   if (lower === '/stop' || lower === 'dừng quay') {
+    if (missionService.activeMission) {
+      return missionService.stopMission();
+    }
     const stopped = await mediaService.stopRecording();
     if (!stopped) {
       const msg = store.addMessage({
@@ -574,6 +717,8 @@ app.get('/api/bootstrap', requireAuth, async (req, res) => {
       port: PORT,
       status,
       recording: mediaService.getRecordingStatus(),
+      mission: missionService.getStatus(),
+      telemetry: getSystemTelemetry(),
       storage: store.getStorageStats(),
       messages: store.state.messages,
       sessions: store.state.sessions,
@@ -618,6 +763,7 @@ app.post('/api/tabs/open', requireAuth, async (req, res) => {
     const result = await browser.openUrl(req.body?.url || 'https://www.google.com', {
       newTab: req.body?.newTab ?? true,
     });
+    schedulePostActionRoverSnaps();
     res.json({ ok: true, ...result });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -628,6 +774,7 @@ app.post('/api/tabs/:id/activate', requireAuth, async (req, res) => {
   try {
     await browser.cdp.activateTab(req.params.id);
     const tabs = await browser.syncTabs();
+    schedulePostActionRoverSnaps();
     res.json({ ok: true, tabs });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -640,6 +787,7 @@ app.post('/api/tabs/:id/navigate', requireAuth, async (req, res) => {
     await browser.cdp.activateTab(req.params.id);
     const info = await browser.cdp.navigateTab(req.params.id, url);
     const tabs = await browser.syncTabs();
+    schedulePostActionRoverSnaps();
     res.json({ ok: true, info, tabs });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -649,6 +797,7 @@ app.post('/api/tabs/:id/navigate', requireAuth, async (req, res) => {
 app.post('/api/tabs/:id/reload', requireAuth, async (req, res) => {
   try {
     await browser.cdp.reloadTab(req.params.id, Boolean(req.body?.ignoreCache));
+    schedulePostActionRoverSnaps();
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -660,6 +809,7 @@ app.post('/api/tabs/:id/history', requireAuth, async (req, res) => {
     const delta = Number(req.body?.delta) || -1;
     await browser.cdp.navigateHistory(req.params.id, delta);
     setTimeout(() => browser.syncTabs().catch(() => {}), 800);
+    schedulePostActionRoverSnaps();
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -669,6 +819,7 @@ app.post('/api/tabs/:id/history', requireAuth, async (req, res) => {
 app.post('/api/tabs/:id/scroll', requireAuth, async (req, res) => {
   try {
     await browser.cdp.scrollTab(req.params.id, Number(req.body?.deltaY) || 600);
+    schedulePostActionRoverSnaps();
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -757,10 +908,39 @@ app.post('/api/capture/screenshot', requireAuth, async (req, res) => {
 app.post('/api/browser/input', requireAuth, async (req, res) => {
   try {
     await browser.dispatchUnifiedInput(req.body?.action);
+    schedulePostActionRoverSnaps();
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
+});
+
+app.get('/api/mission/status', requireAuth, (req, res) => {
+  res.json(missionService.getStatus());
+});
+
+app.post('/api/mission/start', requireAuth, async (req, res) => {
+  try {
+    const status = await missionService.startMission(req.body || {});
+    res.json({ ok: true, status });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/mission/stop', requireAuth, async (req, res) => {
+  try {
+    const status = await missionService.stopMission({
+      discardCurrent: Boolean(req.body?.discardCurrent),
+    });
+    res.json({ ok: true, status });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/system/telemetry', requireAuth, (req, res) => {
+  res.json(getSystemTelemetry());
 });
 
 app.post('/api/record/region', requireAuth, (req, res) => {

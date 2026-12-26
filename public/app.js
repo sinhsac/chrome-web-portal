@@ -6,7 +6,9 @@
     theme: localStorage.getItem('mybrowser_theme') || 'dark',
     currentView: 'chat',
     splitLive: false,
-    liveMode: 'cdp',
+    liveMode: 'rover', // 'rover' (0% stream, smart static snap) | 'rover-3s' | 'cdp' | 'x11'
+    mission: { active: false },
+    telemetry: null,
     canvasTool: 'interact', // 'interact' | 'pan' | 'crop'
     viewZoom: 1, // 1.0 .. 5.0 Remote Desktop viewport zoom
     viewPanX: 0, // CSS px pan offset from centered stage
@@ -214,9 +216,17 @@
           return;
         }
         if (msg.type === 'hello') {
-          if (msg.payload?.recording) {
-            setRecordingState(msg.payload.recording);
-          }
+          if (msg.payload?.recording) setRecordingState(msg.payload.recording);
+          if (msg.payload?.mission) renderMissionStatus(msg.payload.mission);
+          if (msg.payload?.telemetry) renderTelemetry(msg.payload.telemetry);
+          return;
+        }
+        if (msg.type === 'telemetry') {
+          renderTelemetry(msg.payload);
+          return;
+        }
+        if (msg.type === 'missionStatus') {
+          renderMissionStatus(msg.payload || { active: false });
           return;
         }
         if (msg.type === 'liveFrame') {
@@ -315,6 +325,43 @@
   }
 
   // ---- Renderers ----
+  function renderTelemetry(t) {
+    if (!t) return;
+    state.telemetry = t;
+    if ($('telemStatusLbl')) {
+      $('telemStatusLbl').textContent =
+        state.liveMode === 'rover' || state.liveMode === 'rover-3s' ? 'ROVER SNAP' : 'LIVE STREAM';
+    }
+    if ($('telemCpu')) $('telemCpu').textContent = `${t.cpuPct ?? 0}%`;
+    if ($('telemRam')) $('telemRam').textContent = `${t.ramUsedGB ?? 0}/${t.ramTotalGB ?? 0}G`;
+    if (t.recording) setRecordingState(t.recording);
+    if (t.mission) renderMissionStatus(t.mission);
+  }
+
+  function renderMissionStatus(msn) {
+    state.mission = msn || { active: false };
+    const pill = $('telemMissionPill');
+    const txt = $('telemMissionText');
+    const stopBtn = $('msnStopBtn');
+    const startBtn = $('msnStartBtn');
+
+    if (state.mission.active) {
+      if (pill) pill.style.display = 'inline-flex';
+      const partInfo =
+        state.mission.totalParts > 1 ? `P${state.mission.currentPart}/${state.mission.totalParts} · ` : '';
+      if (txt) {
+        txt.textContent = `${partInfo}Còn ${formatDuration(state.mission.remainingSec || 0)}`;
+        txt.style.color = '#fbbf24';
+      }
+      if (stopBtn) stopBtn.classList.remove('hidden');
+      if (startBtn) startBtn.disabled = true;
+    } else {
+      if (pill) pill.style.display = 'none';
+      if (stopBtn) stopBtn.classList.add('hidden');
+      if (startBtn) startBtn.disabled = false;
+    }
+  }
+
   // ---- Unified Recording Actions & Local Precision Stopwatch ----
   let localRecTickTimer = null;
   let localRecPollTimer = null;
@@ -462,7 +509,8 @@
           ? `✂ ${state.recording.region.width}×${state.recording.region.height}`
           : 'Full 1920×1080';
         const sizeTxt = state.recording.currentBytes ? ` · ${formatBytes(state.recording.currentBytes)}` : '';
-        $('recBannerMeta').textContent = `${regTxt}${sizeTxt}`;
+        const rateTxt = state.recording.writeKbps > 0 ? ` (${state.recording.writeKbps} KB/s)` : '';
+        $('recBannerMeta').textContent = `${regTxt}${sizeTxt}${rateTxt}`;
         $('recBannerViewBtn').classList.toggle('hidden', state.currentView === 'live');
       }
     } else {
@@ -695,6 +743,7 @@
     }</button>
           <button type="button" class="mini-btn" data-act="crop-live-session" data-id="${escapeHtml(liveSes.id)}">✂️ Chọn vùng</button>
           <button type="button" class="mini-btn" data-act="snap-now">📸 Chụp</button>
+          <button type="button" class="mini-btn" data-act="mission-url" data-url="${escapeHtml(liveSes.url)}">🤖 Tự hành</button>
           <button type="button" class="mini-btn" data-act="sched-url" data-url="${escapeHtml(liveSes.url)}">⏱️ Định kỳ</button>
           <button type="button" class="mini-btn" data-act="bookmark-url" data-url="${escapeHtml(liveSes.url)}" data-title="${escapeHtml(
       liveSes.title || ''
@@ -1072,7 +1121,8 @@
 
     let screenX = frameX;
     let screenY = frameY;
-    if (state.liveMode !== 'x11') {
+    const isX11Frame = state.liveMode !== 'cdp';
+    if (!isX11Frame) {
       const vp = state.viewportBounds || { x: 0, y: 88, width: 1920, height: 992 };
       screenX = vp.x + frameX * ((vp.width || m.natW) / m.natW);
       screenY = vp.y + frameY * ((vp.height || m.natH) / m.natH);
@@ -1091,7 +1141,7 @@
     let fw = rect.width;
     let fh = rect.height;
 
-    if (state.liveMode !== 'x11') {
+    if (state.liveMode === 'cdp') {
       const vp = state.viewportBounds || { x: 0, y: 88, width: 1920, height: 992 };
       const scaleX = m.natW / (vp.width || m.natW);
       const scaleY = m.natH / (vp.height || m.natH);
@@ -1230,7 +1280,7 @@
         let rFy = activeRect.y;
         let rFw = activeRect.width;
         let rFh = activeRect.height;
-        if (state.liveMode !== 'x11') {
+        if (state.liveMode === 'cdp') {
           const vp = state.viewportBounds || { x: 0, y: 88, width: 1920, height: 992 };
           rFx = (activeRect.x - vp.x) * (m.natW / (vp.width || m.natW));
           rFy = (activeRect.y - vp.y) * (m.natH / (vp.height || m.natH));
@@ -1289,7 +1339,8 @@
   }
 
   function sendLiveInput(action) {
-    const enriched = { mode: state.liveMode, ...action };
+    const backendMode = state.liveMode === 'cdp' ? 'cdp' : 'x11';
+    const enriched = { mode: backendMode, ...action };
     if (state.ws && state.ws.readyState === WebSocket.OPEN) {
       state.ws.send(JSON.stringify({ type: 'input', action: enriched }));
     } else {
@@ -1449,8 +1500,8 @@
       drawOverlayCanvas();
 
       const button = ev.button === 2 ? 'right' : 'left';
-      const targetX = state.liveMode === 'x11' ? pt.screenX : pt.frameX;
-      const targetY = state.liveMode === 'x11' ? pt.screenY : pt.frameY;
+      const targetX = state.liveMode === 'cdp' ? pt.frameX : pt.screenX;
+      const targetY = state.liveMode === 'cdp' ? pt.frameY : pt.screenY;
       sendLiveInput({
         kind: 'mouse',
         type: 'mousePressed',
@@ -1546,8 +1597,8 @@
       const now = Date.now();
       if (!mouseDownActive && now - lastMoveTs < 65) return;
       lastMoveTs = now;
-      const targetX = state.liveMode === 'x11' ? pt.screenX : pt.frameX;
-      const targetY = state.liveMode === 'x11' ? pt.screenY : pt.frameY;
+      const targetX = state.liveMode === 'cdp' ? pt.frameX : pt.screenX;
+      const targetY = state.liveMode === 'cdp' ? pt.frameY : pt.screenY;
       sendLiveInput({
         kind: 'mouse',
         type: 'mouseMoved',
@@ -1617,8 +1668,8 @@
         if (!tapInfo.moved && pt) {
           state.clickRipples.push({ stageX: pt.stageX, stageY: pt.stageY, ts: Date.now() });
           drawOverlayCanvas();
-          const targetX = state.liveMode === 'x11' ? pt.screenX : pt.frameX;
-          const targetY = state.liveMode === 'x11' ? pt.screenY : pt.frameY;
+          const targetX = state.liveMode === 'cdp' ? pt.frameX : pt.screenX;
+          const targetY = state.liveMode === 'cdp' ? pt.frameY : pt.screenY;
           sendLiveInput({
             kind: 'mouse',
             type: 'mousePressed',
@@ -1676,8 +1727,8 @@
           zoomAtStagePoint(state.viewZoom * factor, pt ? pt.stageX : null, pt ? pt.stageY : null);
           return;
         }
-        const targetX = pt ? (state.liveMode === 'x11' ? pt.screenX : pt.frameX) : 960;
-        const targetY = pt ? (state.liveMode === 'x11' ? pt.screenY : pt.frameY) : 540;
+        const targetX = pt ? (state.liveMode === 'cdp' ? pt.frameX : pt.screenX) : 960;
+        const targetY = pt ? (state.liveMode === 'cdp' ? pt.frameY : pt.screenY) : 540;
         sendLiveInput({
           kind: 'mouse',
           type: 'mouseWheel',
@@ -1730,6 +1781,8 @@
 
       state.status = data.status;
       setRecordingState(data.recording || { active: false });
+      if (data.mission) renderMissionStatus(data.mission);
+      if (data.telemetry) renderTelemetry(data.telemetry);
       state.storage = data.storage;
       state.messages = data.messages || [];
       state.sessions = data.sessions || [];
@@ -1811,6 +1864,41 @@
     $('modeCropBtn').addEventListener('click', () => {
       setCanvasTool('crop');
       toast('✂️ Chụm 2 ngón để Zoom to, kéo 1 ngón để khoanh hoặc chỉnh 8 cạnh khung ROI');
+    });
+
+    $('roverSnapRefreshBtn')?.addEventListener('click', () => {
+      if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+        state.ws.send(JSON.stringify({ type: 'requestRoverSnap' }));
+        toast('📸 Đã cập nhật ảnh chụp mới nhất từ Server');
+      }
+    });
+
+    // Autonomous Rover Mission Form
+    $('missionForm')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      try {
+        const res = await api('/api/mission/start', {
+          method: 'POST',
+          body: {
+            url: $('msnUrl').value.trim(),
+            totalDurationSec: Number($('msnDuration').value) || 900,
+            segmentSec: Number($('msnSegment').value) || 0,
+            closeTabOnDone: $('msnCloseTab').checked,
+            autoPlayMedia: true,
+          },
+        });
+        renderMissionStatus(res.status);
+        $('msnUrl').value = '';
+        toast('🛰️ Robot đã nhận nhiệm vụ tự hành! Xem tiến độ ở thanh trên cùng & khung Chat.');
+        switchView('chat');
+      } catch (err) {
+        toast(`Lỗi giao việc: ${err.message}`);
+      }
+    });
+
+    $('msnStopBtn')?.addEventListener('click', async () => {
+      await api('/api/mission/stop', { method: 'POST', body: {} });
+      toast('⏹ Đã gửi lệnh kết thúc sớm & lưu an toàn các phần đã quay!');
     });
 
     $('zoomInBtn')?.addEventListener('click', () => {
@@ -2359,6 +2447,13 @@
           } else {
             await startRecordingFlow();
           }
+        } else if (act === 'open-mission-tab') {
+          switchView('schedules');
+          $('msnUrl')?.focus();
+        } else if (act === 'mission-url') {
+          if ($('msnUrl')) $('msnUrl').value = btn.dataset.url || '';
+          switchView('schedules');
+          $('msnUrl')?.focus();
         } else if (act === 'sched-url') {
           $('schedUrl').value = btn.dataset.url || '';
           switchView('schedules');
