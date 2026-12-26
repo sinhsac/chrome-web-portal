@@ -28,6 +28,7 @@
     media: [],
     schedules: [],
     recording: { active: false },
+    recAnchorMs: 0,
     recBusy: false,
     storage: null,
     status: null,
@@ -214,8 +215,7 @@
         }
         if (msg.type === 'hello') {
           if (msg.payload?.recording) {
-            state.recording = msg.payload.recording;
-            renderRecordingHeader();
+            setRecordingState(msg.payload.recording);
           }
           return;
         }
@@ -247,8 +247,7 @@
           renderTabsAndSessions();
           refreshChatSessionBadges();
         } else if (msg.type === 'recordingStatus') {
-          state.recording = msg.payload || { active: false };
-          renderRecordingHeader();
+          setRecordingState(msg.payload || { active: false });
           refreshChatSessionBadges();
         } else if (msg.type === 'mediaCreated') {
           const m = msg.payload.media;
@@ -316,7 +315,55 @@
   }
 
   // ---- Renderers ----
-  // ---- Unified Recording Actions (Start / Stop / Cancel with Instant UI Sync) ----
+  // ---- Unified Recording Actions & Local Precision Stopwatch ----
+  let localRecTickTimer = null;
+  let localRecPollTimer = null;
+
+  function setRecordingState(rec) {
+    const next = rec || { active: false };
+    if (next.active) {
+      const srvElapsed = Number(next.elapsedSec) || 0;
+      if (!state.recAnchorMs || state.recording?.id !== next.id) {
+        state.recAnchorMs = Date.now() - srvElapsed * 1000;
+      } else {
+        const localElapsed = Math.floor((Date.now() - state.recAnchorMs) / 1000);
+        if (Math.abs(localElapsed - srvElapsed) > 2) {
+          state.recAnchorMs = Date.now() - srvElapsed * 1000;
+        }
+      }
+      state.recording = next;
+
+      if (!localRecTickTimer) {
+        localRecTickTimer = setInterval(() => {
+          if (state.recording && state.recording.active) {
+            renderRecordingHeader();
+          }
+        }, 500);
+      }
+      if (!localRecPollTimer) {
+        localRecPollTimer = setInterval(async () => {
+          if (!state.recording || !state.recording.active || state.recBusy) return;
+          try {
+            const latest = await api('/api/record/status');
+            setRecordingState(latest);
+          } catch {}
+        }, 3000);
+      }
+    } else {
+      state.recording = { active: false };
+      state.recAnchorMs = 0;
+      if (localRecTickTimer) {
+        clearInterval(localRecTickTimer);
+        localRecTickTimer = null;
+      }
+      if (localRecPollTimer) {
+        clearInterval(localRecPollTimer);
+        localRecPollTimer = null;
+      }
+    }
+    renderRecordingHeader();
+  }
+
   async function startRecordingFlow(customDurationSec = null) {
     if (state.recBusy) return;
     if (state.recording && state.recording.active) {
@@ -331,8 +378,7 @@
         method: 'POST',
         body: { maxDurationSec },
       });
-      state.recording = res.status || { active: true, elapsedSec: 0 };
-      renderRecordingHeader();
+      setRecordingState(res.status || { active: true, elapsedSec: 0 });
       refreshChatSessionBadges();
       drawOverlayCanvas();
       const regMsg = state.recording.region
@@ -341,8 +387,7 @@
       toast(`🔴 Đang quay ${regMsg}! Bấm "⏹ DỪNG & LƯU" trên thanh đỏ bất kỳ lúc nào.`);
     } catch (err) {
       if (err.data && err.data.status) {
-        state.recording = err.data.status;
-        renderRecordingHeader();
+        setRecordingState(err.data.status);
         refreshChatSessionBadges();
         toast('ℹ️ Đã đồng bộ phiên đang quay — bấm nút "⏹ DỪNG & LƯU" trên thanh đỏ để dừng!');
       } else {
@@ -362,8 +407,7 @@
     $('recBtnLabel').textContent = 'Đang lưu...';
     try {
       const res = await api('/api/record/stop', { method: 'POST' });
-      state.recording = res.status || { active: false };
-      renderRecordingHeader();
+      setRecordingState(res.status || { active: false });
       refreshChatSessionBadges();
       drawOverlayCanvas();
       toast('🎬 Đã lưu video MP4 vào khung Chat & Thư viện!');
@@ -381,8 +425,7 @@
     state.recBusy = true;
     try {
       const res = await api('/api/record/cancel', { method: 'POST' });
-      state.recording = res.status || { active: false };
-      renderRecordingHeader();
+      setRecordingState(res.status || { active: false });
       refreshChatSessionBadges();
       drawOverlayCanvas();
       toast('🗑 Đã huỷ phiên quay video');
@@ -403,7 +446,10 @@
 
     if (isRec) {
       btn.classList.add('recording');
-      const dur = formatDuration(state.recording.elapsedSec || 0);
+      const liveElapsedSec = state.recAnchorMs
+        ? Math.max(0, Math.floor((Date.now() - state.recAnchorMs) / 1000))
+        : state.recording.elapsedSec || 0;
+      const dur = formatDuration(liveElapsedSec);
       const max =
         state.recording.maxDurationSec > 0 ? `/${formatDuration(state.recording.maxDurationSec)}` : '';
       lbl.textContent = state.recBusy ? 'Đang lưu...' : `⏹ Dừng ${dur}`;
@@ -1683,7 +1729,7 @@
       $('authModal').classList.add('hidden');
 
       state.status = data.status;
-      state.recording = data.recording || { active: false };
+      setRecordingState(data.recording || { active: false });
       state.storage = data.storage;
       state.messages = data.messages || [];
       state.sessions = data.sessions || [];
@@ -1986,8 +2032,7 @@
       if (document.visibilityState === 'visible') {
         try {
           const rec = await api('/api/record/status');
-          state.recording = rec || { active: false };
-          renderRecordingHeader();
+          setRecordingState(rec || { active: false });
           const tRes = await api('/api/tabs');
           if (tRes.tabs) state.tabs = tRes.tabs;
           if (tRes.sessions) state.sessions = tRes.sessions;

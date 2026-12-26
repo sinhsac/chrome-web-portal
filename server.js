@@ -164,7 +164,8 @@ function updateLiveStreamingDemand() {
             client.readyState === WebSocket.OPEN &&
             client.authed &&
             client.liveSubscribed &&
-            client.liveMode === 'x11'
+            client.liveMode === 'x11' &&
+            client.bufferedAmount < 256 * 1024
           ) {
             client.send(msg);
           }
@@ -182,19 +183,8 @@ function updateLiveStreamingDemand() {
 }
 
 browser.on('screencastFrame', (frame) => {
-  const msg = JSON.stringify({
-    type: 'liveFrame',
-    payload: {
-      mode: 'cdp',
-      targetId: frame.targetId,
-      data: frame.data,
-      width: frame.metadata?.deviceWidth || browser.viewportBounds.width || browser.width,
-      height: frame.metadata?.deviceHeight || browser.viewportBounds.height || browser.height,
-      screenWidth: browser.width,
-      screenHeight: browser.height,
-      viewportBounds: browser.viewportBounds,
-    },
-  });
+  const now = Date.now();
+  let msg = null;
   for (const client of wss.clients) {
     if (
       client.readyState === WebSocket.OPEN &&
@@ -202,6 +192,25 @@ browser.on('screencastFrame', (frame) => {
       client.liveSubscribed &&
       client.liveMode !== 'x11'
     ) {
+      // Backpressure & Wi-Fi saturation guard: skip frame if client socket buffer is congested or < 70ms since last frame
+      if (client.bufferedAmount > 256 * 1024) continue;
+      if (client._lastFrameTs && now - client._lastFrameTs < 70) continue;
+      client._lastFrameTs = now;
+      if (!msg) {
+        msg = JSON.stringify({
+          type: 'liveFrame',
+          payload: {
+            mode: 'cdp',
+            targetId: frame.targetId,
+            data: frame.data,
+            width: frame.metadata?.deviceWidth || browser.viewportBounds.width || browser.width,
+            height: frame.metadata?.deviceHeight || browser.viewportBounds.height || browser.height,
+            screenWidth: browser.width,
+            screenHeight: browser.height,
+            viewportBounds: browser.viewportBounds,
+          },
+        });
+      }
       client.send(msg);
     }
   }
