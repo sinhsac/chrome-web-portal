@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=20261227-r3" />
+  <link rel="stylesheet" href="/styles.css?v=20261227-r4" />
 </head>
 <body>
   <!-- Optional PIN Auth Overlay -->
@@ -145,6 +145,7 @@
       <div id="telemetryStrip" class="telemetry-strip">
         <div class="telemetry-left">
           <span class="telem-item">🛰️ <b id="telemStatusLbl">ROVER SNAP</b></span>
+          <span class="telem-item">CDP: <b id="telemCdp" style="color:var(--green)">OK</b></span>
           <span class="telem-item">CPU: <b id="telemCpu">--%</b></span>
           <span class="telem-item">RAM: <b id="telemRam">--/-- GB</b></span>
           <span class="telem-item" id="telemMissionPill" style="display:none">🤖 <b id="telemMissionText"></b></span>
@@ -617,6 +618,6 @@
   </div>
 
   <div id="toastContainer" class="toast-container"></div>
-  <script src="/app.js?v=20261227-r3"></script>
+  <script src="/app.js?v=20261227-r4"></script>
 </body>
 </html>

@@ -12,27 +12,64 @@ class TabCDPConnection extends EventEmitter {
     this.seq = 0;
     this.pending = new Map();
     this.connected = false;
+    this._connectPromise = null;
+    this._pingTimer = null;
+    this._awaitingPong = false;
+    this.lastUsedAt = Date.now();
+  }
+
+  isOpen() {
+    return Boolean(this.connected && this.ws && this.ws.readyState === WebSocket.OPEN);
   }
 
   connect(timeoutMs = 6000) {
-    if (this.connected && this.ws && this.ws.readyState === WebSocket.OPEN) {
+    if (this.isOpen()) {
+      this.lastUsedAt = Date.now();
       return Promise.resolve(this);
     }
-    return new Promise((resolve, reject) => {
-      const ws = new WebSocket(this.wsUrl, { maxPayload: 100 * 1024 * 1024 });
+    if (this._connectPromise) {
+      return this._connectPromise;
+    }
+
+    this._connectPromise = new Promise((resolve, reject) => {
+      let settled = false;
+      const ws = new WebSocket(this.wsUrl, {
+        maxPayload: 100 * 1024 * 1024,
+        handshakeTimeout: timeoutMs,
+      });
       this.ws = ws;
+
       const timer = setTimeout(() => {
-        ws.terminate();
-        reject(new Error(`CDP WS connect timeout for target ${this.targetId}`));
+        if (!settled) {
+          settled = true;
+          this._connectPromise = null;
+          try {
+            ws.terminate();
+          } catch {}
+          reject(new Error(`CDP WS connect timeout for target ${this.targetId}`));
+        }
       }, timeoutMs);
 
       ws.once('open', () => {
         clearTimeout(timer);
         this.connected = true;
-        resolve(this);
+        this.lastUsedAt = Date.now();
+        this._awaitingPong = false;
+        this._startKeepalive();
+        if (!settled) {
+          settled = true;
+          this._connectPromise = null;
+          resolve(this);
+        }
+      });
+
+      ws.on('pong', () => {
+        this._awaitingPong = false;
       });
 
       ws.on('message', (raw) => {
+        this.lastUsedAt = Date.now();
+        this._awaitingPong = false;
         try {
           const msg = JSON.parse(raw.toString());
           if (msg.id) {
@@ -55,27 +92,72 @@ class TabCDPConnection extends EventEmitter {
         }
       });
 
-      ws.once('error', (err) => {
+      ws.on('error', (err) => {
         clearTimeout(timer);
-        if (!this.connected) reject(err);
+        if (!settled) {
+          settled = true;
+          this._connectPromise = null;
+          reject(err);
+        }
       });
 
       ws.once('close', () => {
+        clearTimeout(timer);
+        this._stopKeepalive();
         this.connected = false;
+        this._connectPromise = null;
         for (const [, p] of this.pending) {
           clearTimeout(p.timer);
           p.reject(new Error('CDP connection closed'));
         }
         this.pending.clear();
+        if (!settled) {
+          settled = true;
+          reject(new Error('CDP connection closed during handshake'));
+        }
         this.emit('closed');
       });
     });
+
+    return this._connectPromise;
+  }
+
+  _startKeepalive() {
+    this._stopKeepalive();
+    this._pingTimer = setInterval(() => {
+      if (!this.isOpen()) {
+        this._stopKeepalive();
+        return;
+      }
+      if (this._awaitingPong) {
+        // Stale half-open socket detected — terminate so pool can cleanly reconnect
+        try {
+          this.ws.terminate();
+        } catch {}
+        return;
+      }
+      try {
+        this._awaitingPong = true;
+        this.ws.ping();
+      } catch {
+        // ignore
+      }
+    }, 15000);
+  }
+
+  _stopKeepalive() {
+    if (this._pingTimer) {
+      clearInterval(this._pingTimer);
+      this._pingTimer = null;
+    }
+    this._awaitingPong = false;
   }
 
   send(method, params = {}, timeoutMs = 15000) {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+    if (!this.isOpen()) {
       return Promise.reject(new Error('CDP WebSocket not open'));
     }
+    this.lastUsedAt = Date.now();
     const id = ++this.seq;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -94,12 +176,12 @@ class TabCDPConnection extends EventEmitter {
   }
 
   close() {
+    this._stopKeepalive();
+    this._connectPromise = null;
     if (this.ws) {
       try {
         this.ws.close();
-      } catch {
-        // ignore
-      }
+      } catch {}
       this.ws = null;
     }
     this.connected = false;
@@ -109,33 +191,82 @@ class TabCDPConnection extends EventEmitter {
 class CDPClient extends EventEmitter {
   constructor({ host = '127.0.0.1', port = 9229 } = {}) {
     super();
-    this.host = host;
+    this.preferredHost = host;
     this.port = port;
-    this.baseUrl = `http://${host}:${port}`;
+    // Dual-stack candidates prevent connection loss if Chrome binds IPv6 [::1] or IPv4 127.0.0.1
+    this.hosts = Array.from(new Set([host, '127.0.0.1', '[::1]']));
+    this.activeHost = host;
+
     this.activeTargetId = null;
+    this.pool = new Map(); // targetId -> TabCDPConnection (persistent warm connections)
     this.screencastConn = null;
     this.screencastTargetId = null;
     this.screencastWanted = false;
+    this._screencastRetryTimer = null;
+    this._screencastBackoffMs = 800;
+
     this.recentlyClosed = new Map(); // targetId -> expireTimestampMs
+    this.stats = {
+      connected: false,
+      reconnects: 0,
+      retries: 0,
+      lastOkAt: null,
+      lastError: null,
+    };
+  }
+
+  get baseUrl() {
+    return `http://${this.activeHost}:${this.port}`;
   }
 
   async _fetchJson(pathname, method = 'GET', timeoutMs = 4000) {
-    const controller = new AbortController();
-    const t = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const res = await fetch(`${this.baseUrl}${pathname}`, {
-        method,
-        signal: controller.signal,
-      });
-      const text = await res.text();
-      try {
-        return JSON.parse(text);
-      } catch {
-        return text;
+    const orderedHosts = [
+      this.activeHost,
+      ...this.hosts.filter((h) => h !== this.activeHost),
+    ];
+    let lastErr = null;
+
+    // 2 passes across dual-stack loopback with brief jitter for transient ECONNRESET resilience
+    for (let attempt = 0; attempt < 2; attempt++) {
+      for (const h of orderedHosts) {
+        const controller = new AbortController();
+        const t = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          const res = await fetch(`http://${h}:${this.port}${pathname}`, {
+            method,
+            signal: controller.signal,
+          });
+          const text = await res.text();
+          if (this.activeHost !== h) {
+            this.activeHost = h;
+          }
+          this._markHealthy();
+          try {
+            return JSON.parse(text);
+          } catch {
+            return text;
+          }
+        } catch (err) {
+          lastErr = err;
+        } finally {
+          clearTimeout(t);
+        }
       }
-    } finally {
-      clearTimeout(t);
+      if (attempt === 0) {
+        this.stats.retries += 1;
+        await new Promise((r) => setTimeout(r, 140));
+      }
     }
+
+    this.stats.connected = false;
+    this.stats.lastError = lastErr ? lastErr.message : 'CDP HTTP unreachable';
+    throw lastErr || new Error('CDP HTTP unreachable');
+  }
+
+  _markHealthy() {
+    this.stats.connected = true;
+    this.stats.lastOkAt = new Date().toISOString();
+    this.stats.lastError = null;
   }
 
   async isReady() {
@@ -151,6 +282,22 @@ class CDPClient extends EventEmitter {
     return this._fetchJson('/json/version', 'GET', 3000);
   }
 
+  getHealth() {
+    let openSockets = 0;
+    for (const c of this.pool.values()) {
+      if (c.isOpen()) openSockets++;
+    }
+    return {
+      connected: this.stats.connected,
+      host: `${this.activeHost}:${this.port}`,
+      pooledSockets: openSockets,
+      reconnects: this.stats.reconnects,
+      retries: this.stats.retries,
+      lastOkAt: this.stats.lastOkAt,
+      lastError: this.stats.lastError,
+    };
+  }
+
   async listPages() {
     const now = Date.now();
     for (const [id, exp] of this.recentlyClosed) {
@@ -164,6 +311,16 @@ class CDPClient extends EventEmitter {
         !this.recentlyClosed.has(t.id) &&
         !String(t.url || '').startsWith('devtools://')
     );
+
+    // Prune pooled connections for targets that no longer exist
+    const validIds = new Set(pages.map((p) => p.id));
+    for (const [tid, conn] of this.pool.entries()) {
+      if (!validIds.has(tid)) {
+        conn.close();
+        this.pool.delete(tid);
+      }
+    }
+
     if (pages.length > 0 && (!this.activeTargetId || !pages.some((p) => p.id === this.activeTargetId))) {
       this.activeTargetId = pages[0].id;
     }
@@ -183,16 +340,78 @@ class CDPClient extends EventEmitter {
     return pages.find((p) => p.id === this.activeTargetId) || pages[0];
   }
 
+  async _getPooledConnection(page, forceReconnect = false) {
+    if (!page || !page.webSocketDebuggerUrl) {
+      throw new Error('Không tìm thấy WebSocket URL cho tab Chrome');
+    }
+    let existing = this.pool.get(page.id);
+    if (existing && (forceReconnect || existing.wsUrl !== page.webSocketDebuggerUrl)) {
+      existing.close();
+      this.pool.delete(page.id);
+      existing = null;
+    }
+    if (existing && existing.isOpen()) {
+      return existing;
+    }
+    if (!existing) {
+      existing = new TabCDPConnection(page.webSocketDebuggerUrl, page.id);
+      existing.on('closed', () => {
+        if (this.pool.get(page.id) === existing) {
+          this.pool.delete(page.id);
+        }
+      });
+      this.pool.set(page.id, existing);
+    }
+    await existing.connect(5000);
+    this._markHealthy();
+    return existing;
+  }
+
+  _isRetriableWsError(err) {
+    const m = String(err?.message || '');
+    return (
+      m.includes('not open') ||
+      m.includes('closed') ||
+      m.includes('ECONNRESET') ||
+      m.includes('EPIPE') ||
+      m.includes('handshake')
+    );
+  }
+
+  async withPageConnection(targetId, fn) {
+    const runAttempt = async (forceFresh) => {
+      const pages = await this.listPages();
+      const page = targetId
+        ? pages.find((p) => p.id === targetId) || pages.find((p) => p.active) || pages[0]
+        : pages.find((p) => p.active) || pages[0];
+      if (!page || !page.webSocketDebuggerUrl) {
+        throw new Error('Không tìm thấy tab Chrome phù hợp');
+      }
+      const conn = await this._getPooledConnection(page, forceFresh);
+      return fn(conn, page);
+    };
+
+    try {
+      return await runAttempt(false);
+    } catch (err) {
+      if (this._isRetriableWsError(err)) {
+        this.stats.reconnects += 1;
+        await new Promise((r) => setTimeout(r, 120));
+        return runAttempt(true);
+      }
+      throw err;
+    }
+  }
+
   async getFocusedPage() {
     const pages = await this.listPages();
     if (pages.length === 0) return null;
     if (pages.length === 1) return pages[0];
-    // Check if an OAuth popup or secondary tab currently holds DOM focus on X11
+
     for (const p of pages) {
       if (!p.webSocketDebuggerUrl) continue;
-      const conn = new TabCDPConnection(p.webSocketDebuggerUrl, p.id);
       try {
-        await conn.connect(1200);
+        const conn = await this._getPooledConnection(p, false);
         const res = await conn.send(
           'Runtime.evaluate',
           {
@@ -205,9 +424,7 @@ class CDPClient extends EventEmitter {
           return p;
         }
       } catch {
-        // ignore
-      } finally {
-        conn.close();
+        // ignore unresponsive popup
       }
     }
     return pages.find((p) => p.id === this.activeTargetId) || pages[0];
@@ -215,79 +432,78 @@ class CDPClient extends EventEmitter {
 
   async inspectActiveElement() {
     const page = await this.getFocusedPage();
-    if (!page || !page.webSocketDebuggerUrl) return { editable: false };
-    const conn = new TabCDPConnection(page.webSocketDebuggerUrl, page.id);
+    if (!page) return { editable: false };
     try {
-      await conn.connect(1500);
-      const res = await conn.send(
-        'Runtime.evaluate',
-        {
-          expression: `(() => {
-            let el = document.activeElement;
-            while (el && el.shadowRoot && el.shadowRoot.activeElement) {
-              el = el.shadowRoot.activeElement;
-            }
-            if (el && el.tagName === 'IFRAME') {
-              try {
-                if (el.contentDocument && el.contentDocument.activeElement) {
-                  el = el.contentDocument.activeElement;
-                }
-              } catch {}
-            }
-            if (!el) return { editable: false };
-            const tag = (el.tagName || '').toLowerCase();
-            const type = (el.getAttribute?.('type') || el.type || '').toLowerCase();
-            const editable =
-              tag === 'input' ||
-              tag === 'textarea' ||
-              Boolean(el.isContentEditable) ||
-              el.getAttribute?.('role') === 'textbox';
-            if (!editable) return { editable: false, tag };
-            const label =
-              el.getAttribute?.('placeholder') ||
-              el.getAttribute?.('aria-label') ||
-              el.getAttribute?.('name') ||
-              el.id ||
-              type ||
-              tag;
-            return {
-              editable: true,
-              tag,
-              inputType: type || 'text',
-              isPassword: type === 'password',
-              label: String(label || 'Ô nhập liệu').slice(0, 42),
-            };
-          })()`,
-          returnByValue: true,
-        },
-        1500
-      );
-      return res?.result?.value || { editable: false };
+      return await this.withPageConnection(page.id, async (conn) => {
+        const res = await conn.send(
+          'Runtime.evaluate',
+          {
+            expression: `(() => {
+              let el = document.activeElement;
+              while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+                el = el.shadowRoot.activeElement;
+              }
+              if (el && el.tagName === 'IFRAME') {
+                try {
+                  if (el.contentDocument && el.contentDocument.activeElement) {
+                    el = el.contentDocument.activeElement;
+                  }
+                } catch {}
+              }
+              if (!el) return { editable: false };
+              const tag = (el.tagName || '').toLowerCase();
+              const type = (el.getAttribute?.('type') || el.type || '').toLowerCase();
+              const editable =
+                tag === 'input' ||
+                tag === 'textarea' ||
+                Boolean(el.isContentEditable) ||
+                el.getAttribute?.('role') === 'textbox';
+              if (!editable) return { editable: false, tag };
+              const label =
+                el.getAttribute?.('placeholder') ||
+                el.getAttribute?.('aria-label') ||
+                el.getAttribute?.('name') ||
+                el.id ||
+                type ||
+                tag;
+              return {
+                editable: true,
+                tag,
+                inputType: type || 'text',
+                isPassword: type === 'password',
+                label: String(label || 'Ô nhập liệu').slice(0, 42),
+              };
+            })()`,
+            returnByValue: true,
+          },
+          1500
+        );
+        return res?.result?.value || { editable: false };
+      });
     } catch {
       return { editable: false };
-    } finally {
-      conn.close();
-    }
-  }
-
-  async withPageConnection(targetId, fn) {
-    const pages = await this.listPages();
-    const page = targetId ? pages.find((p) => p.id === targetId) : pages.find((p) => p.active) || pages[0];
-    if (!page || !page.webSocketDebuggerUrl) {
-      throw new Error('Không tìm thấy tab Chrome phù hợp');
-    }
-    const conn = new TabCDPConnection(page.webSocketDebuggerUrl, page.id);
-    await conn.connect();
-    try {
-      return await fn(conn, page);
-    } finally {
-      conn.close();
     }
   }
 
   async createTab(url = 'about:blank', activate = true) {
     const encoded = encodeURIComponent(url);
-    const created = await this._fetchJson(`/json/new?${encoded}`, 'PUT', 6000);
+    let created = null;
+    try {
+      created = await this._fetchJson(`/json/new?${encoded}`, 'PUT', 6000);
+    } catch {
+      // Fallback via browser-level WebSocket Target.createTarget
+      const ver = await this.getVersion();
+      if (ver && ver.webSocketDebuggerUrl) {
+        const bConn = new TabCDPConnection(ver.webSocketDebuggerUrl, 'browser');
+        try {
+          await bConn.connect(4000);
+          const res = await bConn.send('Target.createTarget', { url });
+          if (res?.targetId) created = { id: res.targetId };
+        } finally {
+          bConn.close();
+        }
+      }
+    }
     if (!created || !created.id) {
       throw new Error('Không thể tạo tab mới trên Chrome');
     }
@@ -302,7 +518,7 @@ class CDPClient extends EventEmitter {
     this.activeTargetId = targetId;
     try {
       await this.withPageConnection(targetId, async (conn) => {
-        await conn.send('Page.bringToFront');
+        await conn.send('Page.bringToFront', {}, 2500);
       });
     } catch {
       // ignore
@@ -317,11 +533,17 @@ class CDPClient extends EventEmitter {
   async closeTab(targetId) {
     if (!targetId) return this.listPages();
     const pages = await this.listPages();
-    // Keep at least one blank tab open so Chrome headed window stays alive on X11
     if (pages.length <= 1 && pages[0] && pages[0].id === targetId) {
       await this.createTab('about:blank', true);
     }
     this.recentlyClosed.set(targetId, Date.now() + 6000);
+
+    // Cleanly evict pooled socket before closing target
+    const pooled = this.pool.get(targetId);
+    if (pooled) {
+      pooled.close();
+      this.pool.delete(targetId);
+    }
     if (this.screencastTargetId === targetId) {
       await this._closeScreencastConn();
     }
@@ -344,11 +566,16 @@ class CDPClient extends EventEmitter {
       await conn.send('Page.enable');
       await conn.send('Page.bringToFront');
       const loadPromise = new Promise((resolve) => {
-        const timer = setTimeout(resolve, waitLoadMs);
-        conn.once('Page.loadEventFired', () => {
+        let onFired;
+        const timer = setTimeout(() => {
+          conn.removeListener('Page.loadEventFired', onFired);
+          resolve();
+        }, waitLoadMs);
+        onFired = () => {
           clearTimeout(timer);
-          setTimeout(resolve, 450); // brief settle time for paints
-        });
+          setTimeout(resolve, 400);
+        };
+        conn.once('Page.loadEventFired', onFired);
       });
       await conn.send('Page.navigate', { url });
       await loadPromise;
@@ -456,20 +683,21 @@ class CDPClient extends EventEmitter {
     });
   }
 
-  // ---- Live Interactive Screencast & Input Forwarding ----
+  // ---- Live Interactive Screencast with Exponential Backoff Reconnect ----
   async startScreencast(targetId = null) {
     this.screencastWanted = true;
+    if (this._screencastRetryTimer) {
+      clearTimeout(this._screencastRetryTimer);
+      this._screencastRetryTimer = null;
+    }
+
     const page = targetId
       ? (await this.listPages()).find((p) => p.id === targetId) || (await this.getActivePage())
       : await this.getActivePage();
 
     if (!page || !page.webSocketDebuggerUrl) return;
 
-    if (
-      this.screencastConn &&
-      this.screencastConn.connected &&
-      this.screencastTargetId === page.id
-    ) {
+    if (this.screencastConn && this.screencastConn.isOpen() && this.screencastTargetId === page.id) {
       return;
     }
 
@@ -479,6 +707,7 @@ class CDPClient extends EventEmitter {
     await conn.connect();
     this.screencastConn = conn;
     this.screencastTargetId = page.id;
+    this._screencastBackoffMs = 800;
 
     conn.on('Page.screencastFrame', (params) => {
       conn.send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {});
@@ -493,10 +722,16 @@ class CDPClient extends EventEmitter {
       if (this.screencastConn === conn) {
         this.screencastConn = null;
         this.screencastTargetId = null;
-        if (this.screencastWanted) {
-          setTimeout(() => {
-            if (this.screencastWanted) this.startScreencast().catch(() => {});
-          }, 1200);
+        if (this.screencastWanted && !this._screencastRetryTimer) {
+          this.stats.reconnects += 1;
+          const wait = this._screencastBackoffMs;
+          this._screencastBackoffMs = Math.min(8000, Math.round(wait * 1.6));
+          this._screencastRetryTimer = setTimeout(() => {
+            this._screencastRetryTimer = null;
+            if (this.screencastWanted) {
+              this.startScreencast().catch(() => {});
+            }
+          }, wait);
         }
       }
     });
@@ -512,15 +747,17 @@ class CDPClient extends EventEmitter {
   }
 
   async _closeScreencastConn() {
+    if (this._screencastRetryTimer) {
+      clearTimeout(this._screencastRetryTimer);
+      this._screencastRetryTimer = null;
+    }
     if (this.screencastConn) {
       const c = this.screencastConn;
       this.screencastConn = null;
       this.screencastTargetId = null;
       try {
-        if (c.connected) await c.send('Page.stopScreencast', {}, 1500);
-      } catch {
-        // ignore
-      }
+        if (c.isOpen()) await c.send('Page.stopScreencast', {}, 1200);
+      } catch {}
       c.close();
     }
   }
@@ -530,25 +767,31 @@ class CDPClient extends EventEmitter {
     await this._closeScreencastConn();
   }
 
-  async dispatchInput(action) {
-    let conn = this.screencastConn;
-    let tempConn = false;
-    // For text/key/loginFill when screencast is off (e.g. Rover mode or OAuth popup), bind to focused page!
-    if (!conn || !conn.connected || action.kind === 'text' || action.kind === 'loginFill') {
-      const targetPage =
-        action.kind === 'text' || action.kind === 'loginFill' || action.kind === 'key'
-          ? await this.getFocusedPage()
-          : await this.getActivePage();
-      if (!targetPage) return;
-      conn = new TabCDPConnection(targetPage.webSocketDebuggerUrl, targetPage.id);
-      await conn.connect();
-      tempConn = true;
+  resetAllConnections() {
+    for (const [, conn] of this.pool) {
+      conn.close();
     }
+    this.pool.clear();
+    if (this.screencastConn) {
+      this.screencastConn.close();
+      this.screencastConn = null;
+      this.screencastTargetId = null;
+    }
+  }
 
-    try {
+  async dispatchInput(action) {
+    if (!action) return;
+
+    const targetPage =
+      action.kind === 'text' || action.kind === 'loginFill' || action.kind === 'key'
+        ? await this.getFocusedPage()
+        : await this.getActivePage();
+    if (!targetPage) return;
+
+    await this.withPageConnection(targetPage.id, async (conn) => {
       if (action.kind === 'mouse') {
         await conn.send('Input.dispatchMouseEvent', {
-          type: action.type, // mousePressed | mouseReleased | mouseMoved | mouseWheel
+          type: action.type,
           x: Math.round(action.x || 0),
           y: Math.round(action.y || 0),
           button: action.button || 'left',
@@ -560,7 +803,7 @@ class CDPClient extends EventEmitter {
         });
       } else if (action.kind === 'text') {
         if (action.clearFirst) {
-          await this.dispatchInput({ kind: 'key', key: 'ClearField' });
+          await this._clearElementOnConn(conn);
           await new Promise((r) => setTimeout(r, 60));
         }
         if (action.text !== undefined && action.text !== '') {
@@ -568,107 +811,109 @@ class CDPClient extends EventEmitter {
         }
         if (action.afterKey) {
           await new Promise((r) => setTimeout(r, 90));
-          await this.dispatchInput({ kind: 'key', key: action.afterKey });
+          await this._sendKeyOnConn(conn, action.afterKey, 0);
         }
       } else if (action.kind === 'key') {
         if (action.key === 'ClearField' || action.key === 'Ctrl+A') {
-          // Select all & optionally delete inside active DOM element cleanly (works across React/Vue/OAuth inputs)
-          await conn.send('Runtime.evaluate', {
-            expression: `(() => {
-              const el = document.activeElement;
-              if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) {
-                if (typeof el.select === 'function') el.select();
-                if (${JSON.stringify(action.key)} === 'ClearField') {
-                  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement?.prototype || {}, 'value')?.set
-                    || Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement?.prototype || {}, 'value')?.set;
-                  if (setter && !el.isContentEditable) {
-                    setter.call(el, '');
-                  } else if (el.isContentEditable) {
-                    el.textContent = '';
-                  } else {
-                    el.value = '';
-                  }
-                  el.dispatchEvent(new Event('input', { bubbles: true }));
-                  el.dispatchEvent(new Event('change', { bubbles: true }));
-                }
-              }
-            })()`,
-          });
+          await this._clearElementOnConn(conn, action.key === 'ClearField');
           return;
         }
-
         const isShiftTab = action.key === 'Shift+Tab';
         const lookupKey = isShiftTab ? 'Tab' : action.key;
-        const modifiers = isShiftTab ? 8 : (action.modifiers || 0); // 8 = Shift in CDP
-
-        const keyMap = {
-          Enter: { windowsVirtualKeyCode: 13, key: 'Enter', code: 'Enter', text: '\r' },
-          Backspace: { windowsVirtualKeyCode: 8, key: 'Backspace', code: 'Backspace' },
-          Tab: { windowsVirtualKeyCode: 9, key: 'Tab', code: 'Tab' },
-          Escape: { windowsVirtualKeyCode: 27, key: 'Escape', code: 'Escape' },
-          Delete: { windowsVirtualKeyCode: 46, key: 'Delete', code: 'Delete' },
-          ArrowUp: { windowsVirtualKeyCode: 38, key: 'ArrowUp', code: 'ArrowUp' },
-          ArrowDown: { windowsVirtualKeyCode: 40, key: 'ArrowDown', code: 'ArrowDown' },
-          ArrowLeft: { windowsVirtualKeyCode: 37, key: 'ArrowLeft', code: 'ArrowLeft' },
-          ArrowRight: { windowsVirtualKeyCode: 39, key: 'ArrowRight', code: 'ArrowRight' },
-          PageUp: { windowsVirtualKeyCode: 33, key: 'PageUp', code: 'PageUp' },
-          PageDown: { windowsVirtualKeyCode: 34, key: 'PageDown', code: 'PageDown' },
-          Home: { windowsVirtualKeyCode: 36, key: 'Home', code: 'Home' },
-          End: { windowsVirtualKeyCode: 35, key: 'End', code: 'End' },
-          ' ': { windowsVirtualKeyCode: 32, key: ' ', code: 'Space', text: ' ' },
-        };
-        const mapped = keyMap[lookupKey];
-        if (mapped) {
-          await conn.send('Input.dispatchKeyEvent', {
-            type: 'rawKeyDown',
-            key: mapped.key,
-            code: mapped.code,
-            windowsVirtualKeyCode: mapped.windowsVirtualKeyCode,
-            nativeVirtualKeyCode: mapped.windowsVirtualKeyCode,
-            modifiers,
-          });
-          if (mapped.text && !modifiers) {
-            await conn.send('Input.dispatchKeyEvent', {
-              type: 'char',
-              text: mapped.text,
-              key: mapped.key,
-              code: mapped.code,
-              modifiers,
-            });
-          }
-          await conn.send('Input.dispatchKeyEvent', {
-            type: 'keyUp',
-            key: mapped.key,
-            code: mapped.code,
-            windowsVirtualKeyCode: mapped.windowsVirtualKeyCode,
-            nativeVirtualKeyCode: mapped.windowsVirtualKeyCode,
-            modifiers,
-          });
-        } else if (action.key && action.key.length === 1) {
-          await conn.send('Input.insertText', { text: action.key });
-        }
+        const modifiers = isShiftTab ? 8 : action.modifiers || 0;
+        await this._sendKeyOnConn(conn, lookupKey, modifiers);
       } else if (action.kind === 'loginFill') {
-        // Smart 1-click Login sequence: Clear -> Username -> Tab -> Clear -> Password -> Optional Enter
         if (action.username !== undefined && action.username !== '') {
-          await this.dispatchInput({ kind: 'key', key: 'ClearField' });
+          await this._clearElementOnConn(conn, true);
           await conn.send('Input.insertText', { text: String(action.username) });
-          await new Promise((r) => setTimeout(r, 120));
+          await new Promise((r) => setTimeout(r, 110));
         }
         if (action.tabToPassword !== false && action.password !== undefined && action.password !== '') {
-          await this.dispatchInput({ kind: 'key', key: 'Tab' });
-          await new Promise((r) => setTimeout(r, 150));
+          await this._sendKeyOnConn(conn, 'Tab', 0);
+          await new Promise((r) => setTimeout(r, 140));
         }
         if (action.password !== undefined && action.password !== '') {
-          await this.dispatchInput({ kind: 'key', key: 'ClearField' });
+          await this._clearElementOnConn(conn, true);
           await conn.send('Input.insertText', { text: String(action.password) });
-          await new Promise((r) => setTimeout(r, 120));
+          await new Promise((r) => setTimeout(r, 110));
         }
         if (action.submit !== false) {
-          await this.dispatchInput({ kind: 'key', key: 'Enter' });
+          await this._sendKeyOnConn(conn, 'Enter', 0);
         }
       }
-    } finally {
-      if (tempConn) conn.close();
+    });
+  }
+
+  async _clearElementOnConn(conn, deleteValue = true) {
+    await conn.send('Runtime.evaluate', {
+      expression: `(() => {
+        const el = document.activeElement;
+        if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) {
+          if (typeof el.select === 'function') el.select();
+          if (${Boolean(deleteValue)}) {
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement?.prototype || {}, 'value')?.set
+              || Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement?.prototype || {}, 'value')?.set;
+            if (setter && !el.isContentEditable) {
+              setter.call(el, '');
+            } else if (el.isContentEditable) {
+              el.textContent = '';
+            } else {
+              el.value = '';
+            }
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        }
+      })()`,
+    });
+  }
+
+  async _sendKeyOnConn(conn, lookupKey, modifiers = 0) {
+    const keyMap = {
+      Enter: { windowsVirtualKeyCode: 13, key: 'Enter', code: 'Enter', text: '\r' },
+      Backspace: { windowsVirtualKeyCode: 8, key: 'Backspace', code: 'Backspace' },
+      Tab: { windowsVirtualKeyCode: 9, key: 'Tab', code: 'Tab' },
+      Escape: { windowsVirtualKeyCode: 27, key: 'Escape', code: 'Escape' },
+      Delete: { windowsVirtualKeyCode: 46, key: 'Delete', code: 'Delete' },
+      ArrowUp: { windowsVirtualKeyCode: 38, key: 'ArrowUp', code: 'ArrowUp' },
+      ArrowDown: { windowsVirtualKeyCode: 40, key: 'ArrowDown', code: 'ArrowDown' },
+      ArrowLeft: { windowsVirtualKeyCode: 37, key: 'ArrowLeft', code: 'ArrowLeft' },
+      ArrowRight: { windowsVirtualKeyCode: 39, key: 'ArrowRight', code: 'ArrowRight' },
+      PageUp: { windowsVirtualKeyCode: 33, key: 'PageUp', code: 'PageUp' },
+      PageDown: { windowsVirtualKeyCode: 34, key: 'PageDown', code: 'PageDown' },
+      Home: { windowsVirtualKeyCode: 36, key: 'Home', code: 'Home' },
+      End: { windowsVirtualKeyCode: 35, key: 'End', code: 'End' },
+      ' ': { windowsVirtualKeyCode: 32, key: ' ', code: 'Space', text: ' ' },
+    };
+    const mapped = keyMap[lookupKey];
+    if (mapped) {
+      await conn.send('Input.dispatchKeyEvent', {
+        type: 'rawKeyDown',
+        key: mapped.key,
+        code: mapped.code,
+        windowsVirtualKeyCode: mapped.windowsVirtualKeyCode,
+        nativeVirtualKeyCode: mapped.windowsVirtualKeyCode,
+        modifiers,
+      });
+      if (mapped.text && !modifiers) {
+        await conn.send('Input.dispatchKeyEvent', {
+          type: 'char',
+          text: mapped.text,
+          key: mapped.key,
+          code: mapped.code,
+          modifiers,
+        });
+      }
+      await conn.send('Input.dispatchKeyEvent', {
+        type: 'keyUp',
+        key: mapped.key,
+        code: mapped.code,
+        windowsVirtualKeyCode: mapped.windowsVirtualKeyCode,
+        nativeVirtualKeyCode: mapped.windowsVirtualKeyCode,
+        modifiers,
+      });
+    } else if (lookupKey && lookupKey.length === 1) {
+      await conn.send('Input.insertText', { text: lookupKey });
     }
   }
 }

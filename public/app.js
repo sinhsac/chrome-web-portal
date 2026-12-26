@@ -368,6 +368,11 @@
     }
     if ($('telemCpu')) $('telemCpu').textContent = `${t.cpuPct ?? 0}%`;
     if ($('telemRam')) $('telemRam').textContent = `${t.ramUsedGB ?? 0}/${t.ramTotalGB ?? 0}G`;
+    if ($('telemCdp') && t.cdp) {
+      const ok = Boolean(t.cdp.connected);
+      $('telemCdp').textContent = ok ? `OK(${t.cdp.pooledSockets || 0})` : 'RECONNECTING...';
+      $('telemCdp').style.color = ok ? 'var(--green)' : 'var(--amber)';
+    }
     if (t.recording) setRecordingState(t.recording);
     if (t.mission) renderMissionStatus(t.mission);
   }

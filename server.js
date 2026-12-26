@@ -139,6 +139,7 @@ function getSystemTelemetry() {
     ramUsedGB: Math.round((usedMem / (1024 ** 3)) * 10) / 10,
     ramTotalGB: Math.round((totalMem / (1024 ** 3)) * 10) / 10,
     ramPct: Math.round((usedMem / totalMem) * 100),
+    cdp: browser.cdp.getHealth(),
     recording: mediaService.getRecordingStatus(),
     mission: missionService.getStatus(),
     ts: Date.now(),

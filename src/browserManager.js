@@ -30,7 +30,10 @@ class BrowserManager extends EventEmitter {
     this.audioReady = false;
     this.shuttingDown = false;
     this._syncTimer = null;
-    this._startingChrome = false;
+    this._ensureChromePromise = null;
+    this.cdpFailStreak = 0;
+    this.autoHealCount = 0;
+    this._watchdogBusy = false;
   }
 
   async init() {
@@ -44,10 +47,51 @@ class BrowserManager extends EventEmitter {
     this.cdp.on('activeTabChanged', () => this.syncTabs().catch(() => {}));
 
     this._syncTimer = setInterval(() => {
-      this.syncTabs().catch(() => {});
-    }, 3500);
+      this._watchdogTick().catch(() => {});
+    }, 4000);
 
     await this.syncTabs();
+  }
+
+  async _watchdogTick() {
+    if (this.shuttingDown || this._watchdogBusy) return;
+    this._watchdogBusy = true;
+    try {
+      // 1. Ensure X11 display & input bridge are alive
+      if (!this._isDisplayAlive()) {
+        console.warn('[Watchdog] X11 display offline, restoring...');
+        await this.ensureDisplay();
+      } else {
+        this._ensureX11InputWorker();
+      }
+
+      // 2. Check CDP health & auto-heal frozen/crashed Chrome
+      const ready = await this.cdp.isReady();
+      if (!ready) {
+        this.cdpFailStreak += 1;
+        console.warn(`[Watchdog] CDP unreachable (streak=${this.cdpFailStreak})`);
+        this.cdp.resetAllConnections();
+
+        if (!this.chromeProc || this.cdpFailStreak >= 3) {
+          console.warn('[Watchdog] Auto-healing Chrome & CDP session...');
+          this.autoHealCount += 1;
+          this.cdpFailStreak = 0;
+          await this.restartChrome();
+          return;
+        }
+        return;
+      }
+
+      this.cdpFailStreak = 0;
+      const tabs = await this.syncTabs();
+      // Ensure at least 1 open window exists on X11 so headed Chrome never goes windowless
+      if (tabs.length === 0 && !this._ensureChromePromise) {
+        await this.cdp.createTab('https://www.google.com', true);
+        await this.syncTabs();
+      }
+    } finally {
+      this._watchdogBusy = false;
+    }
   }
 
   _isDisplayAlive() {
@@ -272,9 +316,17 @@ class BrowserManager extends EventEmitter {
 
   async ensureChrome() {
     if (await this.cdp.isReady()) return;
-    if (this._startingChrome) return;
-    this._startingChrome = true;
+    if (this._ensureChromePromise) {
+      return this._ensureChromePromise;
+    }
+    this._ensureChromePromise = this._launchChromeInternal().finally(() => {
+      this._ensureChromePromise = null;
+    });
+    return this._ensureChromePromise;
+  }
 
+  async _launchChromeInternal() {
+    if (await this.cdp.isReady()) return;
     try {
       await this.ensureDisplay();
       // Ensure any lingering previous Chrome instance using this profile has fully flushed & released port 9229
@@ -329,27 +381,30 @@ class BrowserManager extends EventEmitter {
 
       this.chromeProc.on('exit', (code) => {
         this.chromeProc = null;
+        this.cdp.resetAllConnections();
         this.emit('statusChanged');
         if (!this.shuttingDown) {
-          console.warn(`[BrowserManager] Chrome exited (${code}), auto-restarting in 2.5s...`);
-          setTimeout(() => this.ensureChrome().catch(() => {}), 2500);
+          console.warn(`[BrowserManager] Chrome exited (${code}), auto-restarting in 2s...`);
+          setTimeout(() => this.ensureChrome().catch(() => {}), 2000);
         }
       });
 
-      // Wait up to 10s for CDP ready
-      for (let i = 0; i < 40; i++) {
+      // Wait up to 12s for CDP ready
+      for (let i = 0; i < 48; i++) {
         await new Promise((r) => setTimeout(r, 250));
         if (await this.cdp.isReady()) {
           break;
         }
       }
       this.emit('statusChanged');
-    } finally {
-      this._startingChrome = false;
+    } catch (err) {
+      console.error('[BrowserManager] Launch Chrome error:', err.message);
+      throw err;
     }
   }
 
   async restartChrome() {
+    this.cdp.resetAllConnections();
     if (this.chromeProc) {
       const p = this.chromeProc;
       this.chromeProc = null;
@@ -581,6 +636,11 @@ class BrowserManager extends EventEmitter {
       displayAlive: this._isDisplayAlive(),
       resolution: `${this.width}x${this.height}`,
       chromeReady: cdpReady,
+      cdpHealth: {
+        ...this.cdp.getHealth(),
+        failStreak: this.cdpFailStreak,
+        autoHeals: this.autoHealCount,
+      },
       audioReady: this.audioReady,
       audioSink: this.audioSinkName,
       profileDir: this.profileDir,
@@ -595,6 +655,7 @@ class BrowserManager extends EventEmitter {
     this.shuttingDown = true;
     if (this._syncTimer) clearInterval(this._syncTimer);
     await this.cdp.stopScreencast();
+    this.cdp.resetAllConnections();
     if (this.x11InputProc) {
       try {
         this.x11InputProc.kill('SIGTERM');
