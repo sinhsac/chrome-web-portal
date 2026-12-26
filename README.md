@@ -45,7 +45,9 @@ All browser tabs, recordings, and scheduled capture jobs run **100% detached in 
 - **Multi-Mode Screenshots & PDF**: Capture **Tab Viewport**, **Full Long-Page (`captureBeyondViewport`)**, **Full X11 Desktop Window**, or **Print-to-PDF** (with automatic fallback to X11 capture on `chrome://` or self-signed SSL interstitials).
 - **1-Click Timelapse MP4 Builder**: Stitch any scheduled screenshot series into a smooth `1080p H.264 MP4` timelapse video directly from the web UI.
 
-### 5. Media Gallery, Storage Quota & LAN Security
+### 5. Mobile-First PWA UI, Media Gallery & LAN Security
+- **True Mobile-First & iOS/Android PWA (`manifest.webmanifest`)**: Dynamic `100dvh` + `window.visualViewport` virtual-keyboard sync, safe-area insets, anti-auto-zoom mobile inputs, thumb-zone Bottom Navigation Bar, floating scroll controls, and 1-tap Open Tabs pill strip right inside Chat.
+- **Persistent Global Recording Control Banner & Floating Crop Quick-Bar**: An unmistakable red live recording banner stays pinned across all views with 1-tap **Stop & Save** and **Cancel/Discard**, paired with an on-canvas quick-action bar immediately after framing a crop region.
 - **Built-in Cinema Player & Lightbox**: Filter saved recordings, timelapses, screenshots, and PDFs by type or domain; preview in-browser, download, or delete.
 - **Auto-Retention Guard**: Configure maximum media age (days) or storage quota (GB) with real-time disk usage telemetry.
 - **Strict Profile Isolation & Optional PIN Lock**: Static media routes expose only media subfolders (`recordings`, `screenshots`, `timelapses`, `pdfs`) — never exposing Chrome profile cookies — with optional SHA-256 PIN authentication for shared networks.
@@ -152,14 +154,14 @@ Then open **`http://<your-server-lan-ip>:3456`** from any device on your network
 | :--- | :--- | :--- |
 | `GET` | `/api/bootstrap` | Load full portal state, open Chrome tabs, active recording, schedules & disk stats |
 | `POST` | `/api/chat` | Execute a URL navigation or slash command |
-| `GET` / `POST` | `/api/tabs`, `/api/tabs/open` | List open Chrome tabs or open a new tab |
+| `GET` / `POST` | `/api/tabs`, `/api/tabs/open`, `/api/tabs/close-all` | List open Chrome tabs, open a new tab, or close all tabs at once |
 | `POST` / `DELETE` | `/api/tabs/:id/*` | Activate, navigate, reload, scroll, or close a specific Chrome tab |
 | `POST` | `/api/sessions/:id/reopen` | Reopen a closed session or focus its active tab |
 | `POST` | `/api/capture/screenshot` | Capture `viewport`, `fullpage`, or `x11` screenshot |
 | `POST` | `/api/capture/pdf` | Print active tab to PDF |
 | `POST` | `/api/browser/input` | Dispatch remote mouse, key, or 1-click `loginFill` (`User -> Tab -> Pass -> Enter`) |
 | `POST` | `/api/record/region` | Set or clear the X11 Region-of-Interest (ROI) crop rectangle `{ x, y, width, height }` |
-| `POST` | `/api/record/start`, `/api/record/stop` | Start or stop detached FFmpeg MP4 screen/region + audio recording |
+| `POST` | `/api/record/start`, `/api/record/stop`, `/api/record/cancel` | Start, finalize & save, or cancel/discard detached FFmpeg MP4 screen/region + audio recording |
 | `POST` | `/api/schedules` | Create a background periodic screenshot job |
 | `POST` | `/api/timelapse` | Build an H.264 MP4 timelapse from a screenshot series |
 | `GET` / `DELETE` | `/api/media`, `/api/media/:id` | List or delete saved recordings, screenshots, timelapses & PDFs |
