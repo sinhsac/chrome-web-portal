@@ -299,6 +299,7 @@ class MediaService extends EventEmitter {
     }
 
     await this.browser.ensureChrome();
+    this.browser.parkMouseCursor();
     const active = await this.browser.cdp.getActivePage();
     const url = (active && active.url) || '';
     const title = (active && active.title) || 'Chrome Recording';
@@ -338,7 +339,7 @@ class MediaService extends EventEmitter {
       '-video_size',
       `${recW}x${recH}`,
       '-draw_mouse',
-      '1',
+      '0',
       '-i',
       `${this.browser.display}.0+${recX},${recY}`,
     ];

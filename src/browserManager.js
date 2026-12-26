@@ -593,6 +593,17 @@ class BrowserManager extends EventEmitter {
     return tabs;
   }
 
+  parkMouseCursor() {
+    this._ensureX11InputWorker();
+    if (this.x11InputProc && this.x11InputProc.stdin && !this.x11InputProc.stdin.destroyed) {
+      try {
+        this.x11InputProc.stdin.write(
+          `${JSON.stringify({ mode: 'x11', kind: 'mouse', type: 'mouseMoved', x: 1, y: 1 })}\n`
+        );
+      } catch {}
+    }
+  }
+
   captureX11JpegBuffer(quality = 4, region = null) {
     return new Promise((resolve, reject) => {
       const rx = region ? region.x : 0;
@@ -604,6 +615,8 @@ class BrowserManager extends EventEmitter {
         'error',
         '-f',
         'x11grab',
+        '-draw_mouse',
+        '0',
         '-video_size',
         `${rw}x${rh}`,
         '-i',
