@@ -31,8 +31,58 @@
     ws: null,
   };
 
-  // Apply saved theme
-  document.documentElement.setAttribute('data-theme', state.theme);
+  // Apply saved theme & sync mobile status-bar color
+  function applyTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', theme === 'dark' ? '#121826' : '#ffffff');
+    }
+  }
+  applyTheme(state.theme);
+
+  // Dynamic VisualViewport Fix for iOS Safari & Android Virtual Keyboard
+  function initMobileViewportFix() {
+    const syncHeight = () => {
+      const vv = window.visualViewport;
+      const h = vv ? Math.round(vv.height) : window.innerHeight;
+      document.documentElement.style.setProperty('--app-height', `${h}px`);
+
+      const fullH = window.screen?.availHeight || window.innerHeight;
+      const keyboardOpen = vv ? window.innerHeight - vv.height > 110 : fullH - window.innerHeight > 160;
+      document.body.classList.toggle('keyboard-open', keyboardOpen);
+
+      if (window.scrollY !== 0) {
+        window.scrollTo(0, 0);
+      }
+      if (keyboardOpen && state.currentView === 'chat') {
+        requestAnimationFrame(() => scrollChatToBottom());
+      }
+    };
+
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', syncHeight);
+      window.visualViewport.addEventListener('scroll', syncHeight);
+    }
+    window.addEventListener('resize', syncHeight);
+    window.addEventListener('orientationchange', () => setTimeout(syncHeight, 180));
+    syncHeight();
+
+    // Auto-collapse Login Drawer by default on narrow phone screens so Live Chrome Canvas gets max height
+    if (window.innerWidth <= 768) {
+      const panel = document.getElementById('loginControlPanel');
+      const btn = document.getElementById('toggleLoginPanelBtn');
+      if (panel && btn) {
+        panel.classList.add('hidden');
+        btn.classList.remove('active-accent');
+      }
+    }
+  }
+
+  function scrollChatToBottom() {
+    const box = document.getElementById('chatMessages');
+    if (box) box.scrollTop = box.scrollHeight;
+  }
 
   const $ = (id) => document.getElementById(id);
 
@@ -217,7 +267,7 @@
       $('workspaceGrid').classList.remove('split-live');
       $('splitViewBtn').classList.remove('active');
     }
-    document.querySelectorAll('.nav-tab').forEach((btn) => {
+    document.querySelectorAll('.nav-tab, .mob-nav-item').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.view === viewName);
     });
     document.querySelectorAll('.view-panel').forEach((p) => {
@@ -250,11 +300,11 @@
       const regTxt = state.recording.region
         ? ` (${state.recording.region.width}×${state.recording.region.height})`
         : '';
-      lbl.textContent = `Dừng REC ${dur}${max}${regTxt}`;
+      lbl.textContent = `REC ${dur}${max}${regTxt}`;
       sel.disabled = true;
     } else {
       btn.classList.remove('recording');
-      lbl.textContent = state.recordRegion ? 'Quay Vùng' : 'Quay Video';
+      lbl.textContent = state.recordRegion ? 'Quay Vùng' : 'Quay';
       sel.disabled = false;
     }
     renderRegionUi();
@@ -280,7 +330,7 @@
       if (snapRegBtn) snapRegBtn.classList.toggle('hidden', !state.recordRegion);
     } else {
       if (badge) {
-        badge.textContent = `Toàn màn hình (${state.screenWidth}×${state.screenHeight})`;
+        badge.textContent = `Full ${state.screenWidth}×${state.screenHeight}`;
         badge.classList.remove('cropped');
       }
       if (topBtn) topBtn.classList.remove('region-active');
@@ -320,6 +370,7 @@
 
   function renderTabsAndSessions() {
     $('openTabsCount').textContent = state.tabs.length;
+    if ($('mobileTabsDot')) $('mobileTabsDot').textContent = state.tabs.length;
 
     // Sidebar Open Tabs
     const sideTabs = $('sidebarTabsList');
@@ -532,6 +583,7 @@
 
   function renderGallery() {
     $('mediaCountBadge').textContent = state.media.length;
+    if ($('mobMediaBadge')) $('mobMediaBadge').textContent = state.media.length;
     const grid = $('mediaGrid');
     const q = state.gallerySearch.toLowerCase();
 
@@ -605,6 +657,10 @@
     const badge = $('schedCountBadge');
     badge.textContent = activeCount;
     badge.classList.toggle('hidden', activeCount === 0);
+    if ($('mobSchedBadge')) {
+      $('mobSchedBadge').textContent = activeCount;
+      $('mobSchedBadge').classList.toggle('hidden', activeCount === 0);
+    }
 
     const box = $('schedulesList');
     if (state.schedules.length === 0) {
@@ -1090,9 +1146,30 @@
 
   // Wire UI controls
   function bindUiEvents() {
-    // Nav tabs
-    document.querySelectorAll('.nav-tab').forEach((btn) => {
+    // Desktop & Mobile Nav tabs
+    document.querySelectorAll('.nav-tab, .mob-nav-item').forEach((btn) => {
       btn.addEventListener('click', () => switchView(btn.dataset.view));
+    });
+
+    // Chat scroll-to-bottom FAB
+    const chatBox = $('chatMessages');
+    const scrollBtn = $('scrollBottomBtn');
+    if (chatBox && scrollBtn) {
+      chatBox.addEventListener('scroll', () => {
+        const dist = chatBox.scrollHeight - chatBox.scrollTop - chatBox.clientHeight;
+        scrollBtn.classList.toggle('hidden', dist < 140);
+      });
+      scrollBtn.addEventListener('click', () => scrollChatToBottom());
+    }
+
+    // Mobile Live floating scroll buttons
+    $('mobScrollUpBtn')?.addEventListener('click', async () => {
+      const active = state.tabs.find((t) => t.active) || state.tabs[0];
+      if (active) await api(`/api/tabs/${encodeURIComponent(active.id)}/scroll`, { method: 'POST', body: { deltaY: -550 } });
+    });
+    $('mobScrollDownBtn')?.addEventListener('click', async () => {
+      const active = state.tabs.find((t) => t.active) || state.tabs[0];
+      if (active) await api(`/api/tabs/${encodeURIComponent(active.id)}/scroll`, { method: 'POST', body: { deltaY: 550 } });
     });
 
     $('splitViewBtn').addEventListener('click', toggleSplitLive);
@@ -1218,7 +1295,7 @@
     $('themeToggleBtn').addEventListener('click', () => {
       state.theme = state.theme === 'dark' ? 'light' : 'dark';
       localStorage.setItem('mybrowser_theme', state.theme);
-      document.documentElement.setAttribute('data-theme', state.theme);
+      applyTheme(state.theme);
       $('themeToggleBtn').textContent = state.theme === 'dark' ? '☀️' : '🌙';
     });
     $('themeToggleBtn').textContent = state.theme === 'dark' ? '☀️' : '🌙';
@@ -1603,6 +1680,7 @@
     });
   }
 
+  initMobileViewportFix();
   bindLiveScreenEvents();
   bindUiEvents();
   bootstrap();

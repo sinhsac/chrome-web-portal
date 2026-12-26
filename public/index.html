@@ -2,10 +2,17 @@
 <html lang="vi" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>MyBrowser Portal — Điều khiển Chrome & Quay/Chụp từ xa</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0f17" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="MyBrowser" />
+  <meta name="format-detection" content="telephone=no" />
+  <title>MyBrowser Portal — Điều khiển Chrome &amp; Quay/Chụp từ xa</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
+  <link rel="stylesheet" href="/styles.css?v=20261226-m3" />
 </head>
 <body>
   <!-- Optional PIN Auth Overlay -->
@@ -79,17 +86,23 @@
       <!-- Topbar -->
       <header class="topbar">
         <div class="topbar-left">
-          <button id="openSidebarBtn" class="icon-btn mobile-only" title="Mở danh sách Tab & Phiên">☰</button>
-          <nav class="nav-tabs">
-            <button class="nav-tab active" data-view="chat">💬 <span class="hide-xs">Chat & Phiên</span></button>
-            <button class="nav-tab" data-view="live">🖥️ <span class="hide-xs">Màn hình Live</span></button>
-            <button class="nav-tab" data-view="gallery">🎬 <span class="hide-xs">Thư viện</span> <span id="mediaCountBadge" class="pill-count">0</span></button>
-            <button class="nav-tab" data-view="schedules">⏱️ <span class="hide-xs">Chụp định kỳ & Hệ thống</span> <span id="schedCountBadge" class="pill-count hidden">0</span></button>
+          <button id="openSidebarBtn" class="icon-btn mobile-only" title="Mở danh sách Tab & Phiên">
+            ☰ <span id="mobileTabsDot" class="mobile-tab-count">1</span>
+          </button>
+
+          <div class="mobile-brand-title mobile-only">MyBrowser</div>
+
+          <!-- Desktop Top Navigation Tabs (Replaced by Bottom Tab Bar on Mobile) -->
+          <nav class="nav-tabs hide-mobile">
+            <button class="nav-tab active" data-view="chat">💬 Chat &amp; Phiên</button>
+            <button class="nav-tab" data-view="live">🖥️ Màn hình Live</button>
+            <button class="nav-tab" data-view="gallery">🎬 Thư viện <span id="mediaCountBadge" class="pill-count">0</span></button>
+            <button class="nav-tab" data-view="schedules">⏱️ Chụp định kỳ &amp; Hệ thống <span id="schedCountBadge" class="pill-count hidden">0</span></button>
           </nav>
         </div>
 
         <div class="topbar-right">
-          <!-- Split Screen Toggle (Chat + Live side by side on Desktop) -->
+          <!-- Split Screen Toggle (Desktop only) -->
           <button id="splitViewBtn" class="btn btn-ghost hide-mobile" title="Chia đôi màn hình: Vừa Chat vừa Click/Login & Chọn vùng quay">
             ◫ Live &amp; Login
           </button>
@@ -100,25 +113,23 @@
           </button>
 
           <!-- Instant Screenshot -->
-          <div class="dropdown">
-            <button id="quickSnapBtn" class="btn btn-tonal" title="Chụp màn hình Chrome ngay">
-              📸 <span class="hide-sm">Chụp ảnh</span>
-            </button>
-          </div>
+          <button id="quickSnapBtn" class="btn btn-tonal" title="Chụp màn hình Chrome ngay">
+            📸 <span class="hide-sm">Chụp ảnh</span>
+          </button>
 
           <!-- Background Video Recorder Control -->
           <div class="rec-control-group">
             <button id="recToggleBtn" class="btn btn-rec" title="Quay video màn hình Chrome chạy ngầm">
               <span class="rec-dot"></span>
-              <span id="recBtnLabel">Quay Video</span>
+              <span id="recBtnLabel">Quay</span>
             </button>
             <select id="recDurationSelect" class="rec-duration-select" title="Thời lượng tự dừng quay">
               <option value="0">Thủ công</option>
-              <option value="60">1 phút</option>
-              <option value="300">5 phút</option>
-              <option value="900">15 phút</option>
-              <option value="1800">30 phút</option>
-              <option value="3600">1 giờ</option>
+              <option value="60">1p</option>
+              <option value="300">5p</option>
+              <option value="900">15p</option>
+              <option value="1800">30p</option>
+              <option value="3600">1h</option>
             </select>
           </div>
 
@@ -130,7 +141,10 @@
       <main id="workspaceGrid" class="workspace-grid">
         <!-- VIEW 1: CHAT & SESSION CARDS -->
         <section id="view-chat" class="view-panel active">
-          <div id="chatMessages" class="chat-messages"></div>
+          <div class="chat-scroll-area">
+            <div id="chatMessages" class="chat-messages"></div>
+            <button id="scrollBottomBtn" class="scroll-bottom-btn hidden" title="Cuộn xuống tin nhắn mới nhất">↓</button>
+          </div>
 
           <div class="chat-composer-wrap">
             <div class="quick-chips">
@@ -145,7 +159,7 @@
               <button type="button" class="chip" data-cmd="/stop">⏹️ Dừng quay</button>
               <button type="button" class="chip" data-cmd="/every 30s">⏱️ Định kỳ 30s</button>
               <button type="button" class="chip" data-cmd="/reopen">🔄 Mở lại tab</button>
-              <button type="button" class="chip" data-cmd="/pdf">📄 Xuất PDF</button>
+              <button type="button" class="chip" data-cmd="/pdf">📄 PDF</button>
               <button type="button" class="chip" data-cmd="/help">❓ Lệnh</button>
             </div>
 
@@ -153,10 +167,17 @@
               <input
                 type="text"
                 id="chatInput"
-                placeholder="Gõ URL (vd: vnexpress.net, youtube.com) hoặc lệnh (/snap, /rec 5m, /every 1m)..."
+                inputmode="url"
+                enterkeyhint="go"
+                placeholder="Gõ URL (vnexpress.net...) hoặc lệnh (/snap, /rec 5m)..."
                 autocomplete="off"
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck="false"
               />
-              <button type="submit" id="chatSendBtn" class="btn btn-primary">Truy cập ↵</button>
+              <button type="submit" id="chatSendBtn" class="btn btn-primary send-btn">
+                <span class="hide-xs">Truy cập</span> ↵
+              </button>
             </form>
           </div>
         </section>
@@ -173,41 +194,49 @@
             <!-- Browser Navigation & Remote Action Toolbar -->
             <div class="chrome-navbar">
               <button id="navBackBtn" class="icon-btn-sm" title="Quay lại">⬅</button>
-              <button id="navForwardBtn" class="icon-btn-sm" title="Tiến tới">➡</button>
+              <button id="navForwardBtn" class="icon-btn-sm hide-xs" title="Tiến tới">➡</button>
               <button id="navReloadBtn" class="icon-btn-sm" title="Tải lại (F5)">↻</button>
 
               <form id="liveAddressForm" class="chrome-url-form">
-                <input type="text" id="liveUrlInput" placeholder="Nhập địa chỉ URL..." autocomplete="off" />
+                <input
+                  type="text"
+                  id="liveUrlInput"
+                  inputmode="url"
+                  enterkeyhint="go"
+                  autocapitalize="off"
+                  placeholder="Nhập địa chỉ URL..."
+                  autocomplete="off"
+                />
                 <button type="submit" class="mini-btn">Đi</button>
               </form>
 
-              <button id="navScrollUpBtn" class="icon-btn-sm" title="Cuộn lên">▲</button>
-              <button id="navScrollDownBtn" class="icon-btn-sm" title="Cuộn xuống">▼</button>
+              <button id="navScrollUpBtn" class="icon-btn-sm hide-xs" title="Cuộn lên">▲</button>
+              <button id="navScrollDownBtn" class="icon-btn-sm hide-xs" title="Cuộn xuống">▼</button>
 
               <select id="liveModeSelect" class="mini-select" title="Chế độ hiển thị & Click">
-                <option value="cdp">⚡ Tab Tương tác (Mượt)</option>
-                <option value="x11">🖥️ Toàn cửa sổ Chrome (X11)</option>
+                <option value="cdp">⚡ Tab mượt</option>
+                <option value="x11">🖥️ X11 Full</option>
               </select>
 
-              <button id="toggleLoginPanelBtn" class="mini-btn active-accent" title="Ẩn/Hiện bảng hỗ trợ Đăng nhập & Bàn phím">🔑 Login &amp; Phím</button>
-              <button id="liveFullSnapBtn" class="mini-btn" title="Chụp toàn trang cuộn dài">📜 Full</button>
-              <button id="liveFullscreenBtn" class="icon-btn-sm" title="Phóng toàn màn hình">⛶</button>
+              <button id="toggleLoginPanelBtn" class="mini-btn active-accent" title="Ẩn/Hiện bảng hỗ trợ Đăng nhập & Bàn phím">🔑 Login</button>
+              <button id="liveFullSnapBtn" class="mini-btn hide-xs" title="Chụp toàn trang cuộn dài">📜 Full</button>
+              <button id="liveFullscreenBtn" class="icon-btn-sm hide-xs" title="Phóng toàn màn hình">⛶</button>
             </div>
 
             <!-- Canvas Mode Switcher: Remote Click vs Draw Record Crop Region -->
             <div class="canvas-tool-bar">
               <div class="tool-seg">
-                <button type="button" id="modeInteractBtn" class="seg-btn active" title="Click chuột, cuộn trang và gõ phím trực tiếp trên màn hình Chrome">
-                  🖱️ Điều khiển Click / Gõ phím
+                <button type="button" id="modeInteractBtn" class="seg-btn active" title="Chạm/Click để thao tác và đăng nhập trên Chrome">
+                  🖱️ Click / Chạm
                 </button>
-                <button type="button" id="modeCropBtn" class="seg-btn" title="Kéo chuột trên Canvas để khoanh vùng cần Quay Video / Chụp ảnh">
-                  ✂️ Khoanh vùng Record
+                <button type="button" id="modeCropBtn" class="seg-btn" title="Kéo trên Canvas để khoanh vùng cần Quay Video">
+                  ✂️ Vùng Record
                 </button>
               </div>
 
               <div class="crop-controls">
-                <span id="regionDimensionsBadge" class="region-badge">Toàn màn hình (1920×1080)</span>
-                <button type="button" class="mini-btn" data-preset="16:9" title="Khung 16:9 giữa màn hình (1280×720)">16:9</button>
+                <span id="regionDimensionsBadge" class="region-badge">Full 1920×1080</span>
+                <button type="button" class="mini-btn" data-preset="16:9" title="Khung 16:9 (1280×720)">16:9</button>
                 <button type="button" class="mini-btn" data-preset="9:16" title="Khung dọc Shorts/TikTok (540×960)">9:16</button>
                 <button type="button" class="mini-btn" data-preset="1:1" title="Khung vuông (800×800)">1:1</button>
                 <button type="button" id="snapRegionBtn" class="mini-btn hidden" title="Chụp ảnh riêng vùng đã chọn">📸 Chụp vùng</button>
@@ -218,19 +247,25 @@
             <!-- Dedicated Remote Click & Quick Login Assistant Panel -->
             <div id="loginControlPanel" class="login-control-panel">
               <div class="login-row">
-                <span class="login-step-hint" title="Bước 1: Click chuột vào ô Tài khoản trên màn hình bên dưới. Bước 2: Nhập User/Pass và bấm Tự điền">
-                  🔑 <b>Login nhanh:</b> <small class="hide-sm">(Click ô User bên dưới → bấm Tự điền)</small>
+                <span class="login-step-hint" title="Chạm vào ô Tài khoản trên màn hình bên dưới → Nhập User/Pass và bấm Tự điền">
+                  🔑 <b>Login:</b>
                 </span>
-                <input type="text" id="loginUserInp" placeholder="👤 Tài khoản / Email / SĐT..." autocomplete="off" />
+                <input
+                  type="text"
+                  id="loginUserInp"
+                  placeholder="👤 Tài khoản / Email..."
+                  autocomplete="off"
+                  autocapitalize="off"
+                />
                 <div class="pass-wrap">
                   <input type="password" id="loginPassInp" placeholder="🔒 Mật khẩu..." autocomplete="new-password" />
                   <button type="button" id="togglePassVisBtn" class="pass-eye" title="Hiện/Ẩn mật khẩu">👁</button>
                 </div>
-                <button type="button" id="autoFillLoginBtn" class="btn-xs-primary" title="Tự động xoá ô cũ → Điền User → Nhấn Tab → Điền Pass → Nhấn Enter">
+                <button type="button" id="autoFillLoginBtn" class="btn-xs-primary" title="Tự động xoá ô cũ → Điền User → Tab → Điền Pass → Enter">
                   ⚡ Tự điền &amp; Login
                 </button>
-                <button type="button" id="fillUserOnlyBtn" class="mini-btn" title="Chỉ điền Tài khoản vào ô đang chọn">Điền User</button>
-                <button type="button" id="fillPassOnlyBtn" class="mini-btn" title="Chỉ điền Mật khẩu vào ô đang chọn">Điền Pass</button>
+                <button type="button" id="fillUserOnlyBtn" class="mini-btn" title="Chỉ điền Tài khoản vào ô đang chọn">+User</button>
+                <button type="button" id="fillPassOnlyBtn" class="mini-btn" title="Chỉ điền Mật khẩu vào ô đang chọn">+Pass</button>
               </div>
 
               <!-- Virtual Keyboard & Text / OTP Input Bar -->
@@ -238,16 +273,16 @@
                 <input
                   type="text"
                   id="remoteTextInput"
-                  placeholder="⌨️ Nhập văn bản / Mã OTP / Tiếng Việt vào ô đang click..."
+                  placeholder="⌨️ Nhập chữ / OTP / Tiếng Việt..."
                   autocomplete="off"
                 />
-                <button type="submit" class="mini-btn">Gửi chữ</button>
-                <button type="button" id="clearFieldBtn" class="mini-btn" title="Chọn hết & Xoá sạch ô input đang chọn (Ctrl+A + Backspace)">🧹 Xoá ô</button>
+                <button type="submit" class="mini-btn">Gửi</button>
+                <button type="button" id="clearFieldBtn" class="mini-btn" title="Xoá sạch ô input đang chọn">🧹 Xoá</button>
                 <button type="button" id="sendTabKeyBtn" class="mini-btn" title="Chuyển sang ô tiếp theo (Tab)">Tab ⇥</button>
-                <button type="button" id="sendShiftTabBtn" class="mini-btn hide-sm" title="Lùi về ô trước (Shift+Tab)">⇤ Shift+Tab</button>
+                <button type="button" id="sendShiftTabBtn" class="mini-btn hide-sm" title="Lùi về ô trước (Shift+Tab)">⇤</button>
                 <button type="button" id="sendEnterKeyBtn" class="mini-btn" title="Nhấn phím Enter">Enter ↵</button>
                 <button type="button" id="sendBkspKeyBtn" class="mini-btn" title="Nhấn Backspace">⌫</button>
-                <button type="button" id="sendEscKeyBtn" class="mini-btn" title="Nhấn phím Esc (Đóng popup)">Esc</button>
+                <button type="button" id="sendEscKeyBtn" class="mini-btn" title="Nhấn phím Esc">Esc</button>
               </form>
             </div>
           </div>
@@ -258,7 +293,13 @@
             <canvas id="overlayCanvas" class="overlay-canvas"></canvas>
             <div id="liveEmptyHint" class="live-overlay-hint">
               Đang kết nối luồng hình ảnh trực tiếp từ Chrome (:99)...<br />
-              <small>Click chuột vào ô đăng nhập để gõ tài khoản, hoặc chuyển sang <b>✂️ Khoanh vùng Record</b> để chọn vùng quay video</small>
+              <small>Chạm/Click vào ô đăng nhập để gõ tài khoản, hoặc bấm <b>✂️ Vùng Record</b> để khoanh vùng quay video</small>
+            </div>
+
+            <!-- Mobile Thumb Floating Scroll Controls -->
+            <div class="live-float-scroll mobile-only">
+              <button type="button" id="mobScrollUpBtn" class="float-scroll-btn" title="Cuộn trang lên">▲</button>
+              <button type="button" id="mobScrollDownBtn" class="float-scroll-btn" title="Cuộn trang xuống">▼</button>
             </div>
           </div>
         </section>
@@ -269,14 +310,14 @@
             <div class="gallery-toolbar">
               <div class="filter-pills">
                 <button class="filter-pill active" data-filter="all">Tất cả</button>
-                <button class="filter-pill" data-filter="video">🎬 Video đã quay</button>
+                <button class="filter-pill" data-filter="video">🎬 Video</button>
                 <button class="filter-pill" data-filter="timelapse">🎞️ Timelapse</button>
-                <button class="filter-pill" data-filter="screenshot">📸 Ảnh chụp</button>
+                <button class="filter-pill" data-filter="screenshot">📸 Ảnh</button>
                 <button class="filter-pill" data-filter="pdf">📄 PDF</button>
               </div>
               <div class="gallery-actions">
                 <input type="search" id="mediaSearchInput" placeholder="Tìm theo tên miền / tiêu đề..." />
-                <button id="buildAllTimelapseBtn" class="btn btn-tonal">🎞️ Ghép Timelapse từ ảnh</button>
+                <button id="buildAllTimelapseBtn" class="btn btn-tonal">🎞️ Ghép Timelapse</button>
               </div>
             </div>
 
@@ -291,12 +332,12 @@
             <div class="card">
               <h3>⏱️ Tạo lịch chụp ảnh định kỳ (Chạy ngầm 24/7)</h3>
               <p class="muted-sm">
-                Tự động mở/giữ URL và chụp ảnh định kỳ lưu vào <code>/media/DATA/mybrowser/screenshots</code> kể cả khi bạn tắt máy khách.
+                Tự động mở/giữ URL và chụp ảnh định kỳ lưu vào <code>/media/DATA/mybrowser/screenshots</code> kể cả khi bạn tắt điện thoại/máy khách.
               </p>
               <form id="scheduleForm" class="stack-form">
                 <div class="form-row">
                   <label>URL cần theo dõi (để trống = chụp Tab đang mở)</label>
-                  <input type="text" id="schedUrl" placeholder="VD: https://vnexpress.net hoặc trang camera/chứng khoán..." />
+                  <input type="text" id="schedUrl" inputmode="url" autocapitalize="off" placeholder="VD: https://vnexpress.net..." />
                 </div>
                 <div class="form-grid-3">
                   <div>
@@ -342,7 +383,7 @@
             <!-- Right: Storage, Chrome Profile & System Settings -->
             <div class="stack-col">
               <div class="card">
-                <h3>💾 Lưu trữ & Trạng thái Hệ thống</h3>
+                <h3>💾 Lưu trữ &amp; Trạng thái Hệ thống</h3>
                 <div id="storageSummary" class="storage-box"></div>
                 <div class="sys-actions-row">
                   <button id="restartChromeBtn" class="btn btn-tonal">🔄 Khởi động lại Chrome (:99)</button>
@@ -392,6 +433,26 @@
           </div>
         </section>
       </main>
+
+      <!-- Mobile Thumb-Zone Bottom Tab Navigation (Auto-hides when keyboard opens) -->
+      <nav id="mobileBottomNav" class="mobile-bottom-nav mobile-only">
+        <button type="button" class="mob-nav-item active" data-view="chat">
+          <span class="mob-nav-icon">💬</span>
+          <span class="mob-nav-lbl">Chat</span>
+        </button>
+        <button type="button" class="mob-nav-item" data-view="live">
+          <span class="mob-nav-icon">🖥️</span>
+          <span class="mob-nav-lbl">Live &amp; Login</span>
+        </button>
+        <button type="button" class="mob-nav-item" data-view="gallery">
+          <span class="mob-nav-icon">🎬</span>
+          <span class="mob-nav-lbl">Thư viện <em id="mobMediaBadge" class="mob-badge">0</em></span>
+        </button>
+        <button type="button" class="mob-nav-item" data-view="schedules">
+          <span class="mob-nav-icon">⏱️</span>
+          <span class="mob-nav-lbl">Định kỳ <em id="mobSchedBadge" class="mob-badge hidden">0</em></span>
+        </button>
+      </nav>
     </div>
   </div>
 
@@ -399,12 +460,12 @@
   <div id="mediaModal" class="modal hidden">
     <div class="modal-card media-viewer-card">
       <div class="media-viewer-head">
-        <div>
-          <h3 id="viewerTitle">Xem Media</h3>
+        <div style="min-width:0;flex:1">
+          <h3 id="viewerTitle" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Xem Media</h3>
           <div id="viewerMeta" class="muted-xs"></div>
         </div>
         <div class="viewer-actions">
-          <a id="viewerDownloadBtn" class="btn btn-tonal" href="#" download>⬇ Tải về máy</a>
+          <a id="viewerDownloadBtn" class="btn btn-tonal" href="#" download>⬇ Tải</a>
           <button id="viewerCloseBtn" class="icon-btn">✕</button>
         </div>
       </div>
@@ -413,6 +474,6 @@
   </div>
 
   <div id="toastContainer" class="toast-container"></div>
-  <script src="/app.js"></script>
+  <script src="/app.js?v=20261226-m3"></script>
 </body>
 </html>
