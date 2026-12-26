@@ -1,0 +1,19 @@
+{
+  "name": "chrome-web-portal",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "LAN Web Chat & Remote Headed Chrome Control Portal with Live Interactive Screen, Background FFmpeg Recording, Periodic Auto-Capture, Timelapse & Media Gallery",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "ws": "^8.18.0"
+  }
+}

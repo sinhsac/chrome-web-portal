@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>MyBrowser Portal — Điều khiển Chrome & Quay/Chụp từ xa</title>
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Optional PIN Auth Overlay -->
+  <div id="authModal" class="modal hidden">
+    <div class="modal-card auth-card">
+      <div class="brand-badge">🌐</div>
+      <h2>MyBrowser Web Portal</h2>
+      <p class="muted">Nhập mã PIN để điều khiển trình duyệt Chrome máy chủ</p>
+      <form id="authForm">
+        <input type="password" id="pinInput" placeholder="Nhập mã PIN..." autocomplete="current-password" required />
+        <button type="submit" class="btn btn-primary w-full">Đăng nhập</button>
+      </form>
+      <p id="authError" class="error-text hidden"></p>
+    </div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Left Sidebar: Open Tabs, Session History & Bookmarks -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand">
+          <img src="/icon.svg" alt="icon" class="brand-icon" />
+          <div>
+            <div class="brand-title">MyBrowser Portal</div>
+            <div id="lanHostBadge" class="brand-sub">localhost:3456</div>
+          </div>
+        </div>
+        <button id="closeSidebarBtn" class="icon-btn mobile-only" title="Đóng menu">✕</button>
+      </div>
+
+      <div class="sidebar-scroll">
+        <!-- Live Open Tabs -->
+        <section class="side-section">
+          <div class="side-section-head">
+            <span>🟢 TAB ĐANG MỞ (<span id="openTabsCount">0</span>)</span>
+            <button id="sideNewTabBtn" class="mini-btn" title="Mở tab Google mới">+ Tab</button>
+          </div>
+          <div id="sidebarTabsList" class="side-list"></div>
+        </section>
+
+        <!-- Bookmarks -->
+        <section class="side-section">
+          <div class="side-section-head">
+            <span>⭐ YÊU THÍCH</span>
+            <button id="addBookmarkBtn" class="mini-btn" title="Thêm trang hiện tại">+ Lưu</button>
+          </div>
+          <div id="bookmarksList" class="side-list"></div>
+        </section>
+
+        <!-- Visited URL Sessions (Open or Reopen Closed) -->
+        <section class="side-section">
+          <div class="side-section-head">
+            <span>🕘 LỊCH SỬ PHIÊN URL</span>
+          </div>
+          <div id="sessionsList" class="side-list"></div>
+        </section>
+      </div>
+
+      <div class="sidebar-footer">
+        <div id="chromeHealthBadge" class="health-pill">
+          <span class="dot green"></span>
+          <span id="chromeHealthText">Chrome :99 Sẵn sàng</span>
+        </div>
+        <div id="diskMiniText" class="muted-xs">/media/DATA/mybrowser</div>
+      </div>
+    </aside>
+    <div id="sidebarBackdrop" class="backdrop hidden"></div>
+
+    <!-- Main Content Area -->
+    <div class="main-wrap">
+      <!-- Topbar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="openSidebarBtn" class="icon-btn mobile-only" title="Mở danh sách Tab & Phiên">☰</button>
+          <nav class="nav-tabs">
+            <button class="nav-tab active" data-view="chat">💬 <span class="hide-xs">Chat & Phiên</span></button>
+            <button class="nav-tab" data-view="live">🖥️ <span class="hide-xs">Màn hình Live</span></button>
+            <button class="nav-tab" data-view="gallery">🎬 <span class="hide-xs">Thư viện</span> <span id="mediaCountBadge" class="pill-count">0</span></button>
+            <button class="nav-tab" data-view="schedules">⏱️ <span class="hide-xs">Chụp định kỳ & Hệ thống</span> <span id="schedCountBadge" class="pill-count hidden">0</span></button>
+          </nav>
+        </div>
+
+        <div class="topbar-right">
+          <!-- Split Screen Toggle (Chat + Live side by side on Desktop) -->
+          <button id="splitViewBtn" class="btn btn-ghost hide-mobile" title="Chia đôi màn hình: Vừa Chat vừa xem Chrome Live">
+            ◫ Split Live
+          </button>
+
+          <!-- Instant Screenshot -->
+          <div class="dropdown">
+            <button id="quickSnapBtn" class="btn btn-tonal" title="Chụp màn hình Chrome ngay">
+              📸 <span class="hide-sm">Chụp ảnh</span>
+            </button>
+          </div>
+
+          <!-- Background Video Recorder Control -->
+          <div class="rec-control-group">
+            <button id="recToggleBtn" class="btn btn-rec" title="Quay video màn hình Chrome chạy ngầm">
+              <span class="rec-dot"></span>
+              <span id="recBtnLabel">Quay Video</span>
+            </button>
+            <select id="recDurationSelect" class="rec-duration-select" title="Thời lượng tự dừng quay">
+              <option value="0">Thủ công</option>
+              <option value="60">1 phút</option>
+              <option value="300">5 phút</option>
+              <option value="900">15 phút</option>
+              <option value="1800">30 phút</option>
+              <option value="3600">1 giờ</option>
+            </select>
+          </div>
+
+          <button id="themeToggleBtn" class="icon-btn" title="Đổi giao diện Sáng / Tối">☀️</button>
+        </div>
+      </header>
+
+      <!-- Workspace Panels -->
+      <main id="workspaceGrid" class="workspace-grid">
+        <!-- VIEW 1: CHAT & SESSION CARDS -->
+        <section id="view-chat" class="view-panel active">
+          <div id="chatMessages" class="chat-messages"></div>
+
+          <div class="chat-composer-wrap">
+            <div class="quick-chips">
+              <label class="tab-mode-toggle" title="Chọn mở URL ở Tab mới hoặc đè lên Tab đang xem">
+                <input type="checkbox" id="openNewTabCheck" checked />
+                <span>+ Tab mới</span>
+              </label>
+              <button type="button" class="chip" data-cmd="/snap">📸 Chụp nhanh</button>
+              <button type="button" class="chip" data-cmd="/fullsnap">📜 Toàn trang</button>
+              <button type="button" class="chip" data-cmd="/x11snap">🖥️ Cửa sổ X11</button>
+              <button type="button" class="chip" data-cmd="/rec 5m">🔴 Quay 5p</button>
+              <button type="button" class="chip" data-cmd="/stop">⏹️ Dừng quay</button>
+              <button type="button" class="chip" data-cmd="/every 30s">⏱️ Định kỳ 30s</button>
+              <button type="button" class="chip" data-cmd="/reopen">🔄 Mở lại tab</button>
+              <button type="button" class="chip" data-cmd="/pdf">📄 Xuất PDF</button>
+              <button type="button" class="chip" data-cmd="/help">❓ Lệnh</button>
+            </div>
+
+            <form id="chatForm" class="chat-form">
+              <input
+                type="text"
+                id="chatInput"
+                placeholder="Gõ URL (vd: vnexpress.net, youtube.com) hoặc lệnh (/snap, /rec 5m, /every 1m)..."
+                autocomplete="off"
+              />
+              <button type="submit" id="chatSendBtn" class="btn btn-primary">Truy cập ↵</button>
+            </form>
+          </div>
+        </section>
+
+        <!-- VIEW 2: LIVE INTERACTIVE CHROME SCREEN -->
+        <section id="view-live" class="view-panel">
+          <div class="live-browser-chrome">
+            <!-- Real Browser Tab Strip -->
+            <div class="chrome-tabstrip-wrap">
+              <div id="liveTabStrip" class="chrome-tabstrip"></div>
+              <button id="liveNewTabBtn" class="chrome-newtab-btn" title="Mở Tab mới">+</button>
+            </div>
+
+            <!-- Browser Navigation & Remote Action Toolbar -->
+            <div class="chrome-navbar">
+              <button id="navBackBtn" class="icon-btn-sm" title="Quay lại">⬅</button>
+              <button id="navForwardBtn" class="icon-btn-sm" title="Tiến tới">➡</button>
+              <button id="navReloadBtn" class="icon-btn-sm" title="Tải lại (F5)">↻</button>
+
+              <form id="liveAddressForm" class="chrome-url-form">
+                <input type="text" id="liveUrlInput" placeholder="Nhập địa chỉ URL..." autocomplete="off" />
+                <button type="submit" class="mini-btn">Đi</button>
+              </form>
+
+              <button id="navScrollUpBtn" class="icon-btn-sm" title="Cuộn lên">▲</button>
+              <button id="navScrollDownBtn" class="icon-btn-sm" title="Cuộn xuống">▼</button>
+
+              <select id="liveModeSelect" class="mini-select" title="Chế độ hiển thị Live">
+                <option value="cdp">⚡ Tương tác Tab (Mượt)</option>
+                <option value="x11">🖥️ Toàn màn hình X11</option>
+              </select>
+
+              <button id="liveFullSnapBtn" class="mini-btn" title="Chụp toàn trang cuộn dài">📜 Full</button>
+              <button id="liveFullscreenBtn" class="icon-btn-sm" title="Phóng toàn màn hình">⛶</button>
+            </div>
+
+            <!-- Mobile / Quick Text Type & Paste Bar -->
+            <div class="remote-type-bar">
+              <form id="remoteTextForm" class="remote-text-form">
+                <input
+                  type="text"
+                  id="remoteTextInput"
+                  placeholder="⌨️ Gõ tiếng Việt / Dán mật khẩu rồi nhấn Gửi để nhập vào ô đang chọn trên Chrome..."
+                  autocomplete="off"
+                />
+                <button type="submit" class="mini-btn">Nhập chữ</button>
+                <button type="button" id="sendEnterKeyBtn" class="mini-btn" title="Nhấn phím Enter">Enter ↵</button>
+                <button type="button" id="sendEscKeyBtn" class="mini-btn" title="Nhấn phím Esc">Esc</button>
+                <button type="button" id="sendBkspKeyBtn" class="mini-btn" title="Nhấn Backspace">⌫</button>
+              </form>
+            </div>
+          </div>
+
+          <!-- Interactive Live Viewport -->
+          <div id="liveStage" class="live-stage" tabindex="0">
+            <img id="liveScreenImg" class="live-screen-img" alt="Chrome Live Stream" draggable="false" />
+            <div id="liveEmptyHint" class="live-overlay-hint">
+              Đang kết nối luồng hình ảnh trực tiếp từ Chrome (:99)...<br />
+              <small>Click chuột, cuộn lăn chuột hoặc gõ phím trực tiếp trên khung hình này</small>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 3: MEDIA GALLERY (RECORDED VIDEOS, SCREENSHOTS, TIMELAPSES, PDFS) -->
+        <section id="view-gallery" class="view-panel">
+          <div class="panel-container">
+            <div class="gallery-toolbar">
+              <div class="filter-pills">
+                <button class="filter-pill active" data-filter="all">Tất cả</button>
+                <button class="filter-pill" data-filter="video">🎬 Video đã quay</button>
+                <button class="filter-pill" data-filter="timelapse">🎞️ Timelapse</button>
+                <button class="filter-pill" data-filter="screenshot">📸 Ảnh chụp</button>
+                <button class="filter-pill" data-filter="pdf">📄 PDF</button>
+              </div>
+              <div class="gallery-actions">
+                <input type="search" id="mediaSearchInput" placeholder="Tìm theo tên miền / tiêu đề..." />
+                <button id="buildAllTimelapseBtn" class="btn btn-tonal">🎞️ Ghép Timelapse từ ảnh</button>
+              </div>
+            </div>
+
+            <div id="mediaGrid" class="media-grid"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: PERIODIC SCHEDULES & SYSTEM MANAGEMENT -->
+        <section id="view-schedules" class="view-panel">
+          <div class="panel-container two-col-layout">
+            <!-- Left: Background Periodic Auto-Capture & Timelapse -->
+            <div class="card">
+              <h3>⏱️ Tạo lịch chụp ảnh định kỳ (Chạy ngầm 24/7)</h3>
+              <p class="muted-sm">
+                Tự động mở/giữ URL và chụp ảnh định kỳ lưu vào <code>/media/DATA/mybrowser/screenshots</code> kể cả khi bạn tắt máy khách.
+              </p>
+              <form id="scheduleForm" class="stack-form">
+                <div class="form-row">
+                  <label>URL cần theo dõi (để trống = chụp Tab đang mở)</label>
+                  <input type="text" id="schedUrl" placeholder="VD: https://vnexpress.net hoặc trang camera/chứng khoán..." />
+                </div>
+                <div class="form-grid-3">
+                  <div>
+                    <label>Chu kỳ chụp</label>
+                    <select id="schedInterval">
+                      <option value="10">Mỗi 10 giây</option>
+                      <option value="30">Mỗi 30 giây</option>
+                      <option value="60" selected>Mỗi 1 phút</option>
+                      <option value="300">Mỗi 5 phút</option>
+                      <option value="900">Mỗi 15 phút</option>
+                      <option value="1800">Mỗi 30 phút</option>
+                      <option value="3600">Mỗi 1 giờ</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label>Chế độ chụp</label>
+                    <select id="schedMode">
+                      <option value="viewport">Khung nhìn Tab</option>
+                      <option value="fullpage">Toàn trang dài</option>
+                      <option value="x11">Toàn màn hình X11</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label>Giới hạn số ảnh (0 = Vô hạn)</label>
+                    <input type="number" id="schedMax" value="0" min="0" />
+                  </div>
+                </div>
+                <label class="checkbox-line">
+                  <input type="checkbox" id="schedReload" />
+                  <span>Tự động tải lại trang (F5) trước mỗi lần chụp</span>
+                </label>
+                <button type="submit" class="btn btn-primary">+ Kích hoạt chụp định kỳ chạy ngầm</button>
+              </form>
+
+              <hr class="divider" />
+              <div class="section-title-row">
+                <h4>Danh sách tác vụ chụp định kỳ</h4>
+                <button id="stopAllSchedBtn" class="mini-btn danger">Dừng tất cả</button>
+              </div>
+              <div id="schedulesList" class="schedules-list"></div>
+            </div>
+
+            <!-- Right: Storage, Chrome Profile & System Settings -->
+            <div class="stack-col">
+              <div class="card">
+                <h3>💾 Lưu trữ & Trạng thái Hệ thống</h3>
+                <div id="storageSummary" class="storage-box"></div>
+                <div class="sys-actions-row">
+                  <button id="restartChromeBtn" class="btn btn-tonal">🔄 Khởi động lại Chrome (:99)</button>
+                  <button id="clearChatBtn" class="btn btn-ghost">🧹 Xoá lịch sử khung Chat</button>
+                </div>
+              </div>
+
+              <div class="card">
+                <h3>⚙️ Cấu hình Chuyên nghiệp</h3>
+                <form id="settingsForm" class="stack-form">
+                  <div class="form-grid-2">
+                    <div>
+                      <label>FPS quay video mặc định</label>
+                      <select id="setFps">
+                        <option value="15">15 FPS (Tiết kiệm dung lượng)</option>
+                        <option value="24">24 FPS (Chuẩn mượt)</option>
+                        <option value="30">30 FPS (Mượt cao)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label>Tự dọn file cũ hơn (ngày, 0=Tắt)</label>
+                      <input type="number" id="setRetDays" min="0" value="0" />
+                    </div>
+                  </div>
+                  <div class="form-grid-2">
+                    <div>
+                      <label>Giới hạn dung lượng Media (GB, 0=Tắt)</label>
+                      <input type="number" id="setRetGB" min="0" step="1" value="0" />
+                    </div>
+                    <div>
+                      <label>Đặt mã PIN bảo vệ LAN (để trống = Tắt PIN)</label>
+                      <input type="password" id="setPin" placeholder="Không đổi / Nhập PIN mới..." />
+                    </div>
+                  </div>
+                  <label class="checkbox-line">
+                    <input type="checkbox" id="setAudio" checked />
+                    <span>Thu kèm âm thanh trình duyệt khi quay video (Virtual Audio Sink)</span>
+                  </label>
+                  <label class="checkbox-line">
+                    <input type="checkbox" id="setAutoSnap" checked />
+                    <span>Tự động chụp ảnh xem trước khi mở URL từ khung Chat</span>
+                  </label>
+                  <button type="submit" class="btn btn-primary">Lưu cấu hình</button>
+                </form>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Lightbox / Cinema Video Player Modal -->
+  <div id="mediaModal" class="modal hidden">
+    <div class="modal-card media-viewer-card">
+      <div class="media-viewer-head">
+        <div>
+          <h3 id="viewerTitle">Xem Media</h3>
+          <div id="viewerMeta" class="muted-xs"></div>
+        </div>
+        <div class="viewer-actions">
+          <a id="viewerDownloadBtn" class="btn btn-tonal" href="#" download>⬇ Tải về máy</a>
+          <button id="viewerCloseBtn" class="icon-btn">✕</button>
+        </div>
+      </div>
+      <div id="viewerBody" class="media-viewer-body"></div>
+    </div>
+  </div>
+
+  <div id="toastContainer" class="toast-container"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

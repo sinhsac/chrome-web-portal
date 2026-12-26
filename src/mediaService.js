@@ -1,0 +1,599 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const EventEmitter = require('events');
+const { spawn, execFile } = require('child_process');
+
+class MediaService extends EventEmitter {
+  constructor(store, browser) {
+    super();
+    this.store = store;
+    this.browser = browser;
+    this.recording = null; // active recording state
+    this._tickTimer = null;
+    this._stopTimer = null;
+  }
+
+  _timestampSlug() {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(
+      d.getMinutes()
+    )}${pad(d.getSeconds())}`;
+  }
+
+  _safeSlug(str, maxLen = 32) {
+    return (
+      String(str || 'browser')
+        .toLowerCase()
+        .replace(/^https?:\/\//, '')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, maxLen) || 'browser'
+    );
+  }
+
+  _execFFmpeg(args, timeoutMs = 60000) {
+    return new Promise((resolve, reject) => {
+      execFile('/usr/bin/ffmpeg', args, { timeout: timeoutMs }, (err, stdout, stderr) => {
+        if (err) return reject(new Error(stderr || err.message));
+        resolve({ stdout, stderr });
+      });
+    });
+  }
+
+  async _generateImageThumb(srcAbs, thumbAbs) {
+    await this._execFFmpeg(
+      [
+        '-y',
+        '-loglevel',
+        'error',
+        '-i',
+        srcAbs,
+        '-vf',
+        "scale=480:-2:force_original_aspect_ratio=decrease,crop='min(iw,480)':'min(ih,360)':0:0",
+        '-frames:v',
+        '1',
+        '-q:v',
+        '5',
+        thumbAbs,
+      ],
+      15000
+    );
+  }
+
+  async _probeVideoDuration(fileAbs) {
+    return new Promise((resolve) => {
+      execFile(
+        '/usr/bin/ffprobe',
+        ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', fileAbs],
+        { timeout: 8000 },
+        (err, stdout) => {
+          if (err) return resolve(null);
+          const v = parseFloat(String(stdout || '').trim());
+          resolve(Number.isFinite(v) ? Math.round(v * 10) / 10 : null);
+        }
+      );
+    });
+  }
+
+  // ---- Screenshots (Viewport, Full-Page, or Full X11 Display) ----
+  async captureScreenshot({
+    targetId = null,
+    mode = 'viewport', // 'viewport' | 'fullpage' | 'x11'
+    seriesId = null,
+    postToChat = false,
+  } = {}) {
+    await this.browser.ensureChrome();
+    const active = targetId
+      ? (await this.browser.cdp.listPages()).find((p) => p.id === targetId) ||
+        (await this.browser.cdp.getActivePage())
+      : await this.browser.cdp.getActivePage();
+
+    let buffer;
+    let width = this.browser.width;
+    let height = this.browser.height;
+    let title = (active && active.title) || 'Chrome Screen';
+    let url = (active && active.url) || '';
+
+    if (mode === 'x11' || !active) {
+      buffer = await this.browser.captureX11JpegBuffer(2);
+    } else {
+      try {
+        const shot = await this.browser.cdp.captureTabScreenshot(active.id, {
+          fullPage: mode === 'fullpage',
+          format: 'jpeg',
+          quality: 90,
+        });
+        buffer = shot.buffer;
+        width = shot.width;
+        height = shot.height;
+        title = shot.title || title;
+        url = shot.url || url;
+      } catch {
+        // Instant fallback to X11 screen grab for chrome://, PDF viewer, or SSL interstitial tabs
+        buffer = await this.browser.captureX11JpegBuffer(2);
+      }
+    }
+
+    const domainSlug = this._safeSlug(this.store.extractDomain(url));
+    const ts = this._timestampSlug();
+    const suffix = Math.random().toString(36).slice(2, 6);
+    const filename = `snap_${domainSlug}_${mode}_${ts}_${suffix}.jpg`;
+    const thumbFilename = `thumb_${filename}`;
+    const absPath = path.join(this.store.dirs.screenshots, filename);
+    const thumbAbs = path.join(this.store.dirs.screenshots, thumbFilename);
+
+    fs.writeFileSync(absPath, buffer);
+    let thumbRelPath = `screenshots/${filename}`;
+    try {
+      await this._generateImageThumb(absPath, thumbAbs);
+      thumbRelPath = `screenshots/${thumbFilename}`;
+    } catch {
+      // fallback to full image
+    }
+
+    const stat = fs.statSync(absPath);
+    const media = this.store.addMedia({
+      type: 'screenshot',
+      filename,
+      relPath: `screenshots/${filename}`,
+      thumbRelPath,
+      sizeBytes: stat.size,
+      width,
+      height,
+      url,
+      title,
+      seriesId,
+      captureMode: mode,
+    });
+
+    // Update session thumbnail if matching
+    if (active) {
+      this.store.upsertSession({
+        url,
+        title,
+        targetId: active.id,
+        status: 'open',
+        thumbnail: `/media/${thumbRelPath}`,
+      });
+    }
+
+    if (postToChat) {
+      const modeLabel =
+        mode === 'fullpage' ? 'Toàn trang cuộn dài' : mode === 'x11' ? 'Toàn màn hình X11' : 'Khung nhìn Tab';
+      const msg = this.store.addMessage({
+        role: 'assistant',
+        type: 'media',
+        text: `📸 Đã chụp ảnh **${modeLabel}** — [${title || url}](${url || '#'})`,
+        media,
+      });
+      this.emit('chatMessage', msg);
+    }
+
+    this.emit('mediaCreated', media);
+    return media;
+  }
+
+  // ---- Export PDF ----
+  async capturePdf({ targetId = null, postToChat = true } = {}) {
+    await this.browser.ensureChrome();
+    const res = await this.browser.cdp.exportTabPdf(targetId);
+    const domainSlug = this._safeSlug(this.store.extractDomain(res.url));
+    const ts = this._timestampSlug();
+    const filename = `page_${domainSlug}_${ts}.pdf`;
+    const absPath = path.join(this.store.dirs.pdfs, filename);
+
+    fs.writeFileSync(absPath, res.buffer);
+    const stat = fs.statSync(absPath);
+
+    const media = this.store.addMedia({
+      type: 'pdf',
+      filename,
+      relPath: `pdfs/${filename}`,
+      sizeBytes: stat.size,
+      url: res.url,
+      title: res.title || filename,
+    });
+
+    if (postToChat) {
+      const msg = this.store.addMessage({
+        role: 'assistant',
+        type: 'media',
+        text: `📄 Đã xuất PDF cho trang **${res.title || res.url}**`,
+        media,
+      });
+      this.emit('chatMessage', msg);
+    }
+
+    this.emit('mediaCreated', media);
+    return media;
+  }
+
+  // ---- Background FFmpeg Video Recording ----
+  getRecordingStatus() {
+    if (!this.recording) {
+      return { active: false };
+    }
+    const elapsedSec = Math.max(0, Math.round((Date.now() - this.recording.startedAtMs) / 1000));
+    let currentBytes = 0;
+    try {
+      if (fs.existsSync(this.recording.absPath)) {
+        currentBytes = fs.statSync(this.recording.absPath).size;
+      }
+    } catch {}
+    return {
+      active: true,
+      id: this.recording.id,
+      filename: this.recording.filename,
+      fps: this.recording.fps,
+      withAudio: this.recording.withAudio,
+      startedAt: this.recording.startedAt,
+      elapsedSec,
+      maxDurationSec: this.recording.maxDurationSec,
+      currentBytes,
+      url: this.recording.url,
+      title: this.recording.title,
+    };
+  }
+
+  async startRecording({
+    maxDurationSec = 0, // 0 = manual stop (unlimited, capped safely at 6 hours)
+    fps = null,
+    withAudio = null,
+  } = {}) {
+    if (this.recording) {
+      throw new Error('Đang có một phiên quay video đang chạy. Hãy bấm Dừng trước khi quay phiên mới.');
+    }
+
+    await this.browser.ensureChrome();
+    const active = await this.browser.cdp.getActivePage();
+    const url = (active && active.url) || '';
+    const title = (active && active.title) || 'Chrome Recording';
+    const domainSlug = this._safeSlug(this.store.extractDomain(url));
+    const ts = this._timestampSlug();
+    const filename = `rec_${domainSlug}_${ts}.mp4`;
+    const absPath = path.join(this.store.dirs.recordings, filename);
+
+    const targetFps = Math.max(5, Math.min(60, Number(fps) || this.store.state.settings.defaultFps || 24));
+    const wantAudio =
+      withAudio !== null ? Boolean(withAudio) : Boolean(this.store.state.settings.recordAudio);
+    const useAudio = wantAudio && this.browser.audioReady;
+
+    const ffArgs = [
+      '-y',
+      '-loglevel',
+      'warning',
+      '-thread_queue_size',
+      '512',
+      '-f',
+      'x11grab',
+      '-framerate',
+      String(targetFps),
+      '-video_size',
+      `${this.browser.width}x${this.browser.height}`,
+      '-draw_mouse',
+      '1',
+      '-i',
+      `${this.browser.display}.0`,
+    ];
+
+    if (useAudio) {
+      ffArgs.push(
+        '-thread_queue_size',
+        '512',
+        '-f',
+        'pulse',
+        '-i',
+        `${this.browser.audioSinkName}.monitor`
+      );
+    }
+
+    ffArgs.push(
+      '-c:v',
+      'libx264',
+      '-preset',
+      'veryfast',
+      '-crf',
+      '23',
+      '-pix_fmt',
+      'yuv420p',
+      '-movflags',
+      '+faststart'
+    );
+
+    if (useAudio) {
+      ffArgs.push('-c:a', 'aac', '-b:a', '128k', '-ac', '2');
+    }
+
+    ffArgs.push(absPath);
+
+    const logPath = path.join(this.store.dirs.logs, 'ffmpeg-record.log');
+    const logFd = fs.openSync(logPath, 'a');
+
+    const proc = spawn('/usr/bin/ffmpeg', ffArgs, {
+      env: { ...process.env, DISPLAY: this.browser.display },
+      stdio: ['pipe', logFd, logFd],
+    });
+    fs.closeSync(logFd);
+
+    const recId = this.store.genId('rec');
+    const safeMaxSec = maxDurationSec > 0 ? Math.min(maxDurationSec, 6 * 3600) : 0;
+
+    this.recording = {
+      id: recId,
+      proc,
+      filename,
+      absPath,
+      fps: targetFps,
+      withAudio: useAudio,
+      url,
+      title,
+      startedAt: new Date().toISOString(),
+      startedAtMs: Date.now(),
+      maxDurationSec: safeMaxSec,
+      stopping: false,
+    };
+
+    proc.once('exit', (code, signal) => {
+      this._finalizeRecording(code, signal).catch((err) => {
+        console.error('[MediaService] Finalize recording error:', err.message);
+      });
+    });
+
+    this._tickTimer = setInterval(() => {
+      this.emit('recordingStatus', this.getRecordingStatus());
+    }, 1000);
+
+    if (safeMaxSec > 0) {
+      this._stopTimer = setTimeout(() => {
+        this.stopRecording().catch(() => {});
+      }, safeMaxSec * 1000);
+    }
+
+    this.emit('recordingStatus', this.getRecordingStatus());
+    return this.getRecordingStatus();
+  }
+
+  async stopRecording() {
+    if (!this.recording) {
+      return null;
+    }
+    if (this.recording.stopping) {
+      return this.recording.donePromise;
+    }
+    this.recording.stopping = true;
+    const rec = this.recording;
+
+    rec.donePromise = new Promise((resolve) => {
+      rec.resolveStop = resolve;
+    });
+
+    try {
+      // Send 'q' to ffmpeg stdin and SIGINT for clean MP4 trailer & +faststart finalization
+      if (rec.proc.stdin && !rec.proc.stdin.destroyed) {
+        rec.proc.stdin.write('q\n');
+      }
+      setTimeout(() => {
+        if (this.recording && this.recording.id === rec.id) {
+          try {
+            rec.proc.kill('SIGINT');
+          } catch {}
+        }
+      }, 600);
+      setTimeout(() => {
+        if (this.recording && this.recording.id === rec.id) {
+          try {
+            rec.proc.kill('SIGTERM');
+          } catch {}
+        }
+      }, 6000);
+    } catch {
+      // ignore
+    }
+
+    return rec.donePromise;
+  }
+
+  async _finalizeRecording() {
+    const rec = this.recording;
+    if (!rec) return null;
+    this.recording = null;
+
+    if (this._tickTimer) {
+      clearInterval(this._tickTimer);
+      this._tickTimer = null;
+    }
+    if (this._stopTimer) {
+      clearTimeout(this._stopTimer);
+      this._stopTimer = null;
+    }
+
+    this.emit('recordingStatus', { active: false });
+
+    if (!fs.existsSync(rec.absPath)) {
+      if (rec.resolveStop) rec.resolveStop(null);
+      return null;
+    }
+
+    const stat = fs.statSync(rec.absPath);
+    if (stat.size < 1024) {
+      try {
+        fs.unlinkSync(rec.absPath);
+      } catch {}
+      if (rec.resolveStop) rec.resolveStop(null);
+      return null;
+    }
+
+    const thumbFilename = `${rec.filename.replace(/\.mp4$/, '')}.jpg`;
+    const thumbAbs = path.join(this.store.dirs.recordings, thumbFilename);
+    let thumbRelPath = null;
+    try {
+      await this._execFFmpeg(
+        [
+          '-y',
+          '-loglevel',
+          'error',
+          '-ss',
+          '00:00:00.500',
+          '-i',
+          rec.absPath,
+          '-frames:v',
+          '1',
+          '-vf',
+          'scale=480:-2',
+          '-q:v',
+          '4',
+          thumbAbs,
+        ],
+        15000
+      );
+      if (fs.existsSync(thumbAbs)) {
+        thumbRelPath = `recordings/${thumbFilename}`;
+      }
+    } catch {
+      // ignore
+    }
+
+    const probedDuration = await this._probeVideoDuration(rec.absPath);
+    const fallbackDuration = Math.max(1, Math.round((Date.now() - rec.startedAtMs) / 1000));
+
+    const media = this.store.addMedia({
+      type: 'video',
+      filename: rec.filename,
+      relPath: `recordings/${rec.filename}`,
+      thumbRelPath,
+      sizeBytes: stat.size,
+      durationSec: probedDuration || fallbackDuration,
+      width: this.browser.width,
+      height: this.browser.height,
+      url: rec.url,
+      title: rec.title,
+      withAudio: rec.withAudio,
+    });
+
+    const msg = this.store.addMessage({
+      role: 'assistant',
+      type: 'media',
+      text: `🎬 Đã lưu video quay màn hình (**${media.durationSec}s**, ${(stat.size / (1024 * 1024)).toFixed(
+        2
+      )} MB${rec.withAudio ? ', có âm thanh' : ''}) — **${rec.title}**`,
+      media,
+    });
+
+    this.emit('mediaCreated', media);
+    this.emit('chatMessage', msg);
+
+    if (rec.resolveStop) rec.resolveStop(media);
+    return media;
+  }
+
+  // ---- 1-Click Timelapse MP4 Generator from Periodic Screenshots ----
+  async buildTimelapse({ seriesId, fps = 8 } = {}) {
+    const shots = this.store.state.media
+      .filter((m) => m.type === 'screenshot' && (!seriesId || m.seriesId === seriesId))
+      .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+
+    if (shots.length < 2) {
+      throw new Error('Cần ít nhất 2 ảnh chụp trong chuỗi để ghép video Timelapse.');
+    }
+
+    const validFiles = shots
+      .map((s) => path.join(this.store.dataDir, s.relPath))
+      .filter((p) => fs.existsSync(p));
+
+    if (validFiles.length < 2) {
+      throw new Error('Không tìm thấy đủ file ảnh trên ổ đĩa để ghép Timelapse.');
+    }
+
+    const safeFps = Math.max(1, Math.min(30, Number(fps) || 8));
+    const frameDur = (1 / safeFps).toFixed(4);
+    const ts = this._timestampSlug();
+    const slug = this._safeSlug(seriesId || shots[0].domain || 'timelapse');
+    const listFile = path.join(this.store.dirs.state, `concat_${ts}.txt`);
+    const outFilename = `timelapse_${slug}_${ts}.mp4`;
+    const outAbs = path.join(this.store.dirs.timelapses, outFilename);
+
+    const lines = [];
+    for (const f of validFiles) {
+      const escaped = f.replace(/'/g, "'\\''");
+      lines.push(`file '${escaped}'`);
+      lines.push(`duration ${frameDur}`);
+    }
+    // Repeat last file per FFmpeg concat demuxer requirement
+    lines.push(`file '${validFiles[validFiles.length - 1].replace(/'/g, "'\\''")}'`);
+    fs.writeFileSync(listFile, lines.join('\n'), 'utf8');
+
+    try {
+      await this._execFFmpeg(
+        [
+          '-y',
+          '-loglevel',
+          'error',
+          '-f',
+          'concat',
+          '-safe',
+          '0',
+          '-i',
+          listFile,
+          '-vf',
+          'scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black',
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-crf',
+          '22',
+          '-pix_fmt',
+          'yuv420p',
+          '-movflags',
+          '+faststart',
+          outAbs,
+        ],
+        180000
+      );
+    } finally {
+      try {
+        fs.unlinkSync(listFile);
+      } catch {}
+    }
+
+    const stat = fs.statSync(outAbs);
+    const thumbFilename = `${outFilename.replace(/\.mp4$/, '')}.jpg`;
+    const thumbAbs = path.join(this.store.dirs.timelapses, thumbFilename);
+    let thumbRelPath = shots[shots.length - 1].thumbRelPath || null;
+    try {
+      await this._generateImageThumb(validFiles[validFiles.length - 1], thumbAbs);
+      thumbRelPath = `timelapses/${thumbFilename}`;
+    } catch {}
+
+    const durationSec = await this._probeVideoDuration(outAbs);
+    const media = this.store.addMedia({
+      type: 'timelapse',
+      filename: outFilename,
+      relPath: `timelapses/${outFilename}`,
+      thumbRelPath,
+      sizeBytes: stat.size,
+      durationSec: durationSec || Math.round((validFiles.length / safeFps) * 10) / 10,
+      width: 1920,
+      height: 1080,
+      url: shots[shots.length - 1].url || '',
+      title: `Timelapse (${validFiles.length} ảnh @ ${safeFps}fps)`,
+      seriesId: seriesId || 'all',
+    });
+
+    const msg = this.store.addMessage({
+      role: 'assistant',
+      type: 'media',
+      text: `🎞️ Đã ghép xong video **Timelapse MP4** từ **${validFiles.length} ảnh** (${media.durationSec}s)`,
+      media,
+    });
+
+    this.emit('mediaCreated', media);
+    this.emit('chatMessage', msg);
+    return media;
+  }
+}
+
+module.exports = { MediaService };

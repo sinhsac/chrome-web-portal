@@ -1,0 +1,198 @@
+# Chrome Web Portal — Self-Hosted Remote Browser Control, Screen Recorder & Auto-Screenshot Portal
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Express](https://img.shields.io/badge/Express-4.21-000000?logo=express&logoColor=white)](https://expressjs.com/)
+[![Google Chrome CDP](https://img.shields.io/badge/Google_Chrome-CDP_Headed-4285F4?logo=googlechrome&logoColor=white)](https://chromedevtools.github.io/devtools-protocol/)
+[![FFmpeg](https://img.shields.io/badge/FFmpeg-H.264_%2B_Audio-007808?logo=ffmpeg&logoColor=white)](https://ffmpeg.org/)
+[![Systemd Ready](https://img.shields.io/badge/Linux-Systemd_24%2F7-FCC624?logo=linux&logoColor=black)](scripts/install-systemd.sh)
+
+**Chrome Web Portal** is a lightweight, self-hosted **remote Chrome browser management portal** for Linux servers, homelabs, and desktop workstations. Control a **real headed Google Chrome instance** (`1920x1080` X11 display) from any PC, tablet, or smartphone on your LAN through a sleek **chat-driven web UI** — complete with **live interactive remote control**, **detached background FFmpeg MP4 screen & audio recording**, **periodic auto-screenshot scheduling**, **1-click timelapse video generation**, and a built-in **media gallery**.
+
+All browser tabs, recordings, and scheduled capture jobs run **100% detached in the background** on the host machine. Closing your remote browser or disconnecting from Wi-Fi never interrupts active sessions or recordings.
+
+---
+
+## Why Chrome Web Portal?
+
+- **Headed Browser, Zero Monitor Required**: Runs real Google Chrome in **headed mode** on a dedicated `Xtigervnc` X11 display (`:99`, `1920x1080`, 24-bit color) with `xfwm4` — preserving full WebGL, extensions, media codecs, and authentic browser fingerprints without interfering with your physical display or XRDP sessions.
+- **Single Persistent Chrome Profile**: Uses one dedicated user profile directory (`DATA_DIR/profile`). Log into websites once via the interactive Live Screen and keep your cookies, localStorage, and authenticated sessions permanently.
+- **Zero Heavy Browser Binaries**: Talks directly to your system Google Chrome over **Chrome DevTools Protocol (CDP)** using native WebSockets — no 400 MB Puppeteer/Playwright bundle required.
+- **Detached 24/7 Recording & Visual Monitoring**: Record webinars, dashboards, live streams, or trading charts in the background to stream-ready `H.264 +faststart` MP4 files (with isolated virtual browser audio), or capture periodic snapshots and compile them into MP4 timelapses in one click.
+
+---
+
+## Key Features
+
+### 1. Chat-First Browser Command Center
+- **Instant URL Launch**: Paste or type any domain or URL (e.g. `news.ycombinator.com`, `youtube.com`, `192.168.1.1:8080`) into the chat bar to open it on the host's Chrome browser and receive a rich **Session Card** with an automatic preview thumbnail.
+- **Full Tab & Session Lifecycle**: Every visited URL is tracked with live `Open` / `Closed` state badges. Switch to an open tab, close a tab, bookmark it, or **reopen any previously closed session** with a single click — just like a desktop browser.
+- **Slash Commands & Quick Chips**: Trigger `/snap`, `/fullsnap`, `/x11snap`, `/pdf`, `/rec 15m`, `/stop`, `/every 30s`, `/reopen`, `/tabs`, `/close`, `/reload`, or `/scroll` directly from chat.
+
+### 2. Real-Time Interactive Live Screen & Split View
+- **Click, Scroll, Type & Paste Remotely**: Stream the active Chrome tab over WebSocket (`CDP Screencast`) or switch to `X11 Full-Window` mode to view the entire Chrome tab bar, extensions, and native dialogs.
+- **Unicode & Password Input Bar**: Type non-ASCII text (e.g. Vietnamese, CJK) or paste complex passwords directly into remote login inputs from mobile or desktop browsers.
+- **Side-by-Side Split View (`◫ Split Live`)**: Watch Chrome navigate live on the right pane while issuing chat commands on the left.
+
+### 3. Background FFmpeg Screen + Audio Recorder
+- **Manual or Timed Auto-Stop Recording**: Start unlimited background recording or set an automatic stop timer (`1m`, `5m`, `15m`, `30m`, `1h`, or custom duration via `/rec 10m`).
+- **Isolated Virtual Browser Audio**: Creates a dedicated PipeWire / PulseAudio null sink (`mybrowser_sink`) so FFmpeg records clean browser audio alongside `1920x1080` X11 video without playing sound out of the server's physical speakers.
+- **Instant Browser Seeking**: Encodes `H.264 (yuv420p)` with `-movflags +faststart` and serves recordings via HTTP `206 Partial Content` range streaming for instant seeking on Chrome, Safari, iOS, and Android.
+
+### 4. Periodic Auto-Capture Scheduler & 1-Click Timelapse
+- **24/7 Background Visual Cron**: Schedule recurring screenshots every `10s`, `30s`, `1m`, `5m`, `15m`, `30m`, or `1h` targeting either the active tab or a specific URL (auto-reopens the URL if closed, with optional pre-capture page reload `F5`).
+- **Multi-Mode Screenshots & PDF**: Capture **Tab Viewport**, **Full Long-Page (`captureBeyondViewport`)**, **Full X11 Desktop Window**, or **Print-to-PDF** (with automatic fallback to X11 capture on `chrome://` or self-signed SSL interstitials).
+- **1-Click Timelapse MP4 Builder**: Stitch any scheduled screenshot series into a smooth `1080p H.264 MP4` timelapse video directly from the web UI.
+
+### 5. Media Gallery, Storage Quota & LAN Security
+- **Built-in Cinema Player & Lightbox**: Filter saved recordings, timelapses, screenshots, and PDFs by type or domain; preview in-browser, download, or delete.
+- **Auto-Retention Guard**: Configure maximum media age (days) or storage quota (GB) with real-time disk usage telemetry.
+- **Strict Profile Isolation & Optional PIN Lock**: Static media routes expose only media subfolders (`recordings`, `screenshots`, `timelapses`, `pdfs`) — never exposing Chrome profile cookies — with optional SHA-256 PIN authentication for shared networks.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Client["LAN Web Client\n(Desktop / Mobile Browser)"] <-->|"HTTP REST + Range 206\n& WebSocket (/ws)"| Server["Node.js Express Portal\n(server.js)"]
+    Server <-->|"CDP WebSocket\n(127.0.0.1:9229)"| Chrome["Headed Google Chrome\n(Single Persistent Profile)"]
+    Chrome --- X11["Xtigervnc :99 + xfwm4\n(1920x1080x24 X11 Display)"]
+    Chrome -->|"PULSE_SINK"| Audio["PipeWire / PulseAudio\nVirtual Sink (mybrowser_sink)"]
+    X11 -->|"x11grab"| FFmpeg["FFmpeg Recorder &\nTimelapse Engine"]
+    Audio -->|"pulse monitor"| FFmpeg
+    FFmpeg --> Storage[("DATA_DIR\nrecordings / screenshots /\ntimelapses / pdfs / state")]
+    Chrome --> Storage
+```
+
+---
+
+## Quick Start
+
+### 1. Prerequisites (Ubuntu / Debian)
+
+Install Node.js (v20+), Google Chrome, FFmpeg, TigerVNC (`Xtigervnc`), `xfwm4`, and PulseAudio/PipeWire utilities:
+
+```bash
+sudo apt update
+sudo apt install -y ffmpeg tigervnc-standalone-server xfwm4 x11-xserver-utils pulseaudio-utils
+```
+
+*(Ensure `google-chrome` is installed at `/usr/bin/google-chrome` and Node.js `>= 20` is available.)*
+
+### 2. Clone & Configure
+
+```bash
+git clone https://github.com/sinhsac/chrome-web-portal.git
+cd chrome-web-portal
+npm install
+cp .env.example .env
+```
+
+Edit `.env` to customize your port or storage path (e.g. an external SSD/HDD like `/media/DATA/mybrowser`):
+
+```ini
+HOST=0.0.0.0
+PORT=3456
+DATA_DIR=/media/DATA/mybrowser
+DISPLAY_NUM=:99
+SCREEN_WIDTH=1920
+SCREEN_HEIGHT=1080
+CDP_PORT=9229
+PORTAL_PIN=
+```
+
+### 3. Run in Foreground or Install as a 24/7 Background Service
+
+Run directly:
+
+```bash
+npm start
+```
+
+Or install as a persistent `systemd --user` background daemon (survives logouts and auto-starts on boot):
+
+```bash
+chmod +x scripts/install-systemd.sh
+./scripts/install-systemd.sh
+```
+
+Then open **`http://<your-server-lan-ip>:3456`** from any device on your network!
+
+---
+
+## Chat Commands Cheat Sheet
+
+| Command | Description |
+| :--- | :--- |
+| `<url>` (e.g. `github.com`) | Open URL in Chrome, capture preview snapshot, and create a Session Card |
+| `/open <url>` | Force open URL in a new Chrome tab |
+| `/here <url>` | Navigate the currently active Chrome tab to `<url>` |
+| `/reopen` | Reopen the most recently closed URL session |
+| `/tabs` | List all currently open Chrome tabs |
+| `/close` / `/close all` | Close the active tab, or close all tabs and reset to a blank tab |
+| `/snap` | Capture a viewport screenshot and post it to chat |
+| `/fullsnap` | Capture a full-length scrolling webpage screenshot |
+| `/x11snap` | Capture the entire `1920x1080` X11 Chrome window (including tab bar) |
+| `/pdf` | Export the current webpage to a PDF document |
+| `/rec` / `/rec 10m` | Start detached background MP4 video recording (optional auto-stop duration) |
+| `/stop` | Stop active video recording and embed the MP4 player in chat |
+| `/every 30s [url]` | Start a background periodic screenshot schedule (supports `s`, `m`, `h`) |
+| `/every stop` | Pause all active periodic screenshot schedules |
+| `/reload`, `/back`, `/forward` | Reload or navigate browser history on the active tab |
+| `/scroll down` / `/scroll up` | Smooth-scroll the active webpage |
+| `/help` | Show all available chat commands |
+
+---
+
+## API Overview
+
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/api/bootstrap` | Load full portal state, open Chrome tabs, active recording, schedules & disk stats |
+| `POST` | `/api/chat` | Execute a URL navigation or slash command |
+| `GET` / `POST` | `/api/tabs`, `/api/tabs/open` | List open Chrome tabs or open a new tab |
+| `POST` / `DELETE` | `/api/tabs/:id/*` | Activate, navigate, reload, scroll, or close a specific Chrome tab |
+| `POST` | `/api/sessions/:id/reopen` | Reopen a closed session or focus its active tab |
+| `POST` | `/api/capture/screenshot` | Capture `viewport`, `fullpage`, or `x11` screenshot |
+| `POST` | `/api/capture/pdf` | Print active tab to PDF |
+| `POST` | `/api/record/start`, `/api/record/stop` | Start or stop detached FFmpeg MP4 screen + audio recording |
+| `POST` | `/api/schedules` | Create a background periodic screenshot job |
+| `POST` | `/api/timelapse` | Build an H.264 MP4 timelapse from a screenshot series |
+| `GET` / `DELETE` | `/api/media`, `/api/media/:id` | List or delete saved recordings, screenshots, timelapses & PDFs |
+| `WS` | `/ws` | Real-time state sync, live CDP/X11 frame stream & remote mouse/keyboard input |
+
+---
+
+## Project Structure
+
+```text
+chrome-web-portal/
+├── server.js                  # Express HTTP API, Range media static router & WebSocket hub
+├── .env.example               # Environment configuration template
+├── scripts/
+│   └── install-systemd.sh     # One-step Linux systemd --user 24/7 service installer
+├── src/
+│   ├── browserManager.js      # Xtigervnc :99, xfwm4, virtual audio sink & Chrome lifecycle
+│   ├── cdpClient.js           # Lightweight Chrome DevTools Protocol WebSocket client & screencast
+│   ├── mediaService.js        # Screenshots, PDF export, FFmpeg H.264 recorder & timelapse builder
+│   ├── schedulerService.js    # Persistent background periodic capture scheduler
+│   └── stateStore.js          # Atomic JSON state store & storage retention quota manager
+└── public/
+    ├── index.html             # Responsive SPA shell (Chat, Live View, Gallery, Schedules)
+    ├── styles.css             # Modern Light & Dark theme system
+    ├── app.js                 # Real-time WebSocket client, interactive canvas & media player
+    └── icon.svg               # Portal vector icon
+```
+
+---
+
+## Related Projects
+
+- **[antigravity-web-portal](https://github.com/sinhsac/antigravity-web-portal)** — Self-hosted mobile-first web chat and multi-machine remote PC agent control portal for Antigravity CLI (`agy`).
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).

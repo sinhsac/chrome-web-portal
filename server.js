@@ -1,0 +1,924 @@
+'use strict';
+
+require('dotenv').config();
+const http = require('http');
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+const express = require('express');
+const WebSocket = require('ws');
+
+const { StateStore } = require('./src/stateStore');
+const { BrowserManager } = require('./src/browserManager');
+const { MediaService } = require('./src/mediaService');
+const { SchedulerService } = require('./src/schedulerService');
+
+const HOST = process.env.HOST || '0.0.0.0';
+const PORT = Number(process.env.PORT) || 3456;
+const DATA_DIR = process.env.DATA_DIR || '/media/DATA/mybrowser';
+
+const store = new StateStore(DATA_DIR);
+if (process.env.PORTAL_PIN && !store.state.settings.pinHash) {
+  store.state.settings.pinHash = crypto
+    .createHash('sha256')
+    .update(String(process.env.PORTAL_PIN))
+    .digest('hex');
+  store.saveNow();
+}
+
+const browser = new BrowserManager(
+  {
+    displayNum: process.env.DISPLAY_NUM || ':99',
+    vncPort: process.env.VNC_PORT || 5999,
+    screenWidth: process.env.SCREEN_WIDTH || 1920,
+    screenHeight: process.env.SCREEN_HEIGHT || 1080,
+    cdpPort: process.env.CDP_PORT || 9229,
+    chromeBin: process.env.CHROME_BIN || '/usr/bin/google-chrome',
+    audioSinkName: process.env.AUDIO_SINK_NAME || 'mybrowser_sink',
+  },
+  store
+);
+
+const mediaService = new MediaService(store, browser);
+const scheduler = new SchedulerService(store, browser, mediaService);
+
+const app = express();
+const server = http.createServer(app);
+const wss = new WebSocket.Server({ server, path: '/ws' });
+
+app.use(express.json({ limit: '4mb' }));
+
+// ---- Helpers ----
+function hashPin(pin) {
+  return crypto.createHash('sha256').update(String(pin)).digest('hex');
+}
+
+function makeAuthToken(pinHash) {
+  return crypto.createHmac('sha256', 'mybrowser-portal-key').update(pinHash).digest('hex');
+}
+
+function isAuthRequired() {
+  return Boolean(store.state.settings.pinHash);
+}
+
+function checkRequestAuth(req) {
+  if (!isAuthRequired()) return true;
+  const expected = makeAuthToken(store.state.settings.pinHash);
+  const headerToken = req.headers['x-portal-token'] || req.query.token || '';
+  return headerToken === expected;
+}
+
+function requireAuth(req, res, next) {
+  if (checkRequestAuth(req)) return next();
+  return res.status(401).json({ error: 'Yêu cầu mã PIN truy cập', authRequired: true });
+}
+
+function getLanAddresses() {
+  const nets = os.networkInterfaces();
+  const ips = [];
+  for (const list of Object.values(nets)) {
+    for (const iface of list || []) {
+      if (iface.family === 'IPv4' && !iface.internal) {
+        ips.push(iface.address);
+      }
+    }
+  }
+  return ips;
+}
+
+function parseDurationToSeconds(str) {
+  if (!str) return 0;
+  const m = String(str)
+    .trim()
+    .toLowerCase()
+    .match(/^(\d+(?:\.\d+)?)\s*(s|sec|giay|giây|m|min|phut|phút|h|hr|gio|giờ)?$/);
+  if (!m) return 0;
+  const val = parseFloat(m[1]);
+  const unit = m[2] || 's';
+  if (unit.startsWith('h') || unit.startsWith('g')) {
+    return unit.startsWith('giay') || unit.startsWith('giây') ? Math.round(val) : Math.round(val * 3600);
+  }
+  if (unit.startsWith('m') || unit.startsWith('p')) return Math.round(val * 60);
+  return Math.round(val);
+}
+
+// ---- Static Frontend & Safe Media Streaming (Supports HTTP 206 Video Range Seeking) ----
+app.use(express.static(path.join(__dirname, 'public')));
+
+const mediaStaticOpts = { maxAge: '7d', acceptRanges: true };
+app.use('/media/recordings', requireAuth, express.static(store.dirs.recordings, mediaStaticOpts));
+app.use('/media/screenshots', requireAuth, express.static(store.dirs.screenshots, mediaStaticOpts));
+app.use('/media/timelapses', requireAuth, express.static(store.dirs.timelapses, mediaStaticOpts));
+app.use('/media/pdfs', requireAuth, express.static(store.dirs.pdfs, mediaStaticOpts));
+
+// ---- WebSocket Broadcast & Live Screen Streaming ----
+let x11PollTimer = null;
+
+function broadcast(type, payload) {
+  const raw = JSON.stringify({ type, payload });
+  for (const client of wss.clients) {
+    if (client.readyState === WebSocket.OPEN && client.authed) {
+      client.send(raw);
+    }
+  }
+}
+
+function updateLiveStreamingDemand() {
+  let wantCdp = 0;
+  let wantX11 = 0;
+  for (const client of wss.clients) {
+    if (client.readyState === WebSocket.OPEN && client.authed && client.liveSubscribed) {
+      if (client.liveMode === 'x11') wantX11++;
+      else wantCdp++;
+    }
+  }
+
+  if (wantCdp > 0) {
+    browser.cdp.startScreencast().catch(() => {});
+  } else {
+    browser.cdp.stopScreencast().catch(() => {});
+  }
+
+  if (wantX11 > 0 && !x11PollTimer) {
+    let busy = false;
+    x11PollTimer = setInterval(async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const buf = await browser.captureX11JpegBuffer(5);
+        const data = buf.toString('base64');
+        const msg = JSON.stringify({
+          type: 'liveFrame',
+          payload: {
+            mode: 'x11',
+            data,
+            width: browser.width,
+            height: browser.height,
+          },
+        });
+        for (const client of wss.clients) {
+          if (
+            client.readyState === WebSocket.OPEN &&
+            client.authed &&
+            client.liveSubscribed &&
+            client.liveMode === 'x11'
+          ) {
+            client.send(msg);
+          }
+        }
+      } catch {
+        // ignore transient frame error
+      } finally {
+        busy = false;
+      }
+    }, 320);
+  } else if (wantX11 === 0 && x11PollTimer) {
+    clearInterval(x11PollTimer);
+    x11PollTimer = null;
+  }
+}
+
+browser.on('screencastFrame', (frame) => {
+  const msg = JSON.stringify({
+    type: 'liveFrame',
+    payload: {
+      mode: 'cdp',
+      targetId: frame.targetId,
+      data: frame.data,
+      width: frame.metadata?.deviceWidth || browser.width,
+      height: frame.metadata?.deviceHeight || browser.height,
+    },
+  });
+  for (const client of wss.clients) {
+    if (
+      client.readyState === WebSocket.OPEN &&
+      client.authed &&
+      client.liveSubscribed &&
+      client.liveMode !== 'x11'
+    ) {
+      client.send(msg);
+    }
+  }
+});
+
+browser.on('tabsUpdated', (tabs) => {
+  broadcast('tabsUpdated', { tabs, sessions: store.state.sessions });
+});
+
+mediaService.on('recordingStatus', (status) => {
+  broadcast('recordingStatus', status);
+});
+
+mediaService.on('mediaCreated', (media) => {
+  broadcast('mediaCreated', { media, storage: store.getStorageStats() });
+});
+
+mediaService.on('chatMessage', (msg) => {
+  broadcast('chatMessage', msg);
+});
+
+scheduler.on('schedulesUpdated', (schedules) => {
+  broadcast('schedulesUpdated', schedules);
+});
+
+wss.on('connection', (ws, req) => {
+  const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const token = urlObj.searchParams.get('token') || '';
+  ws.authed = !isAuthRequired() || token === makeAuthToken(store.state.settings.pinHash);
+  ws.liveSubscribed = false;
+  ws.liveMode = 'cdp';
+
+  if (!ws.authed) {
+    ws.send(JSON.stringify({ type: 'authRequired' }));
+    ws.close();
+    return;
+  }
+
+  ws.send(
+    JSON.stringify({
+      type: 'hello',
+      payload: { recording: mediaService.getRecordingStatus() },
+    })
+  );
+
+  ws.on('message', async (raw) => {
+    try {
+      const msg = JSON.parse(raw.toString());
+      if (msg.type === 'subscribeLive') {
+        ws.liveSubscribed = Boolean(msg.enabled);
+        ws.liveMode = msg.mode === 'x11' ? 'x11' : 'cdp';
+        updateLiveStreamingDemand();
+      } else if (msg.type === 'input' && msg.action) {
+        await browser.cdp.dispatchInput(msg.action);
+      }
+    } catch {
+      // ignore
+    }
+  });
+
+  ws.on('close', () => {
+    updateLiveStreamingDemand();
+  });
+});
+
+// ---- Chat Command Engine ----
+async function handleChatInput(rawInput, options = {}) {
+  const text = String(rawInput || '').trim();
+  if (!text) throw new Error('Nội dung trống');
+
+  const userMsg = store.addMessage({
+    role: 'user',
+    type: 'text',
+    text,
+  });
+  broadcast('chatMessage', userMsg);
+
+  const lower = text.toLowerCase();
+
+  // 1. Help command
+  if (lower === '/help' || lower === 'help' || lower === 'trợ giúp') {
+    const reply = store.addMessage({
+      role: 'assistant',
+      type: 'help',
+      text: [
+        '### 🧭 Bảng lệnh điều khiển nhanh trên Chat',
+        '- **Gõ thẳng URL** (VD: `vnexpress.net`, `youtube.com`, `192.168.1.1`) → Mở trang trên Chrome máy chủ & tạo thẻ quản lý phiên.',
+        '- `/open <url>` → Mở URL trên tab mới',
+        '- `/here <url>` → Mở URL ngay trên tab hiện tại',
+        '- `/reopen` → Mở lại phiên/tab vừa đóng gần nhất',
+        '- `/tabs` → Xem danh sách các tab đang mở trên Chrome',
+        '- `/close` hoặc `/close all` → Đóng tab hiện tại hoặc tất cả tab phụ',
+        '- `/snap` → Chụp ảnh màn hình khung nhìn hiện tại',
+        '- `/fullsnap` → Chụp ảnh toàn trang cuộn dài (Full-page)',
+        '- `/x11snap` → Chụp toàn bộ cửa sổ Chrome trên màn hình X11',
+        '- `/pdf` → Lưu trang hiện tại thành file PDF',
+        '- `/rec` hoặc `/rec 5m` / `/rec 30s` → Quay video màn hình chạy ngầm (tự dừng nếu có thời lượng)',
+        '- `/stop` → Dừng quay video & phát video ngay trong Chat',
+        '- `/every 30s [url]` hoặc `/every 5m [url]` → Chụp ảnh định kỳ chạy ngầm',
+        '- `/every stop` → Tạm dừng tất cả lịch chụp định kỳ',
+        '- `/reload` | `/back` | `/forward` | `/scroll down` | `/scroll up` → Điều hướng trang hiện tại',
+      ].join('\n'),
+    });
+    broadcast('chatMessage', reply);
+    return reply;
+  }
+
+  // 2. Screenshot commands
+  if (lower === '/snap' || lower === 'chụp ảnh' || lower === 'chụp màn hình') {
+    return mediaService.captureScreenshot({ mode: 'viewport', postToChat: true });
+  }
+  if (lower === '/fullsnap' || lower === 'chụp toàn trang') {
+    return mediaService.captureScreenshot({ mode: 'fullpage', postToChat: true });
+  }
+  if (lower === '/x11snap') {
+    return mediaService.captureScreenshot({ mode: 'x11', postToChat: true });
+  }
+  if (lower === '/pdf' || lower === 'xuất pdf') {
+    return mediaService.capturePdf({ postToChat: true });
+  }
+
+  // 3. Video Recording commands
+  if (lower === '/rec' || lower.startsWith('/rec ') || lower.startsWith('quay video')) {
+    const arg = text.replace(/^(\/rec|quay video)\s*/i, '').trim();
+    if (arg.toLowerCase() === 'stop') {
+      const stopped = await mediaService.stopRecording();
+      if (!stopped) {
+        const msg = store.addMessage({ role: 'assistant', text: 'ℹ️ Hiện không có phiên quay video nào đang chạy.' });
+        broadcast('chatMessage', msg);
+      }
+      return stopped;
+    }
+    const durSec = parseDurationToSeconds(arg);
+    const status = await mediaService.startRecording({ maxDurationSec: durSec });
+    const durLabel = durSec > 0 ? ` (tự động dừng sau **${durSec} giây**)` : ' (chạy ngầm cho tới khi bạn bấm **Dừng** hoặc gõ `/stop`)';
+    const reply = store.addMessage({
+      role: 'assistant',
+      type: 'text',
+      text: `🔴 Đã bắt đầu quay video màn hình Chrome **${status.filename}** ở ${status.fps} FPS${durLabel}. Bạn có thể tắt trình duyệt trên máy này mà tiến trình quay vẫn chạy ngầm bình thường.`,
+    });
+    broadcast('chatMessage', reply);
+    return reply;
+  }
+
+  if (lower === '/stop' || lower === 'dừng quay') {
+    const stopped = await mediaService.stopRecording();
+    if (!stopped) {
+      const msg = store.addMessage({
+        role: 'assistant',
+        type: 'text',
+        text: 'ℹ️ Hiện không có phiên quay video nào đang chạy.',
+      });
+      broadcast('chatMessage', msg);
+      return msg;
+    }
+    return stopped;
+  }
+
+  // 4. Periodic Auto-Capture commands (/every 30s [url] | /every stop)
+  if (lower.startsWith('/every')) {
+    const rest = text.slice(6).trim();
+    if (!rest || rest.toLowerCase() === 'stop') {
+      const stoppedCount = scheduler.stopAllJobs();
+      const msg = store.addMessage({
+        role: 'assistant',
+        text: `⏸️ Đã tạm dừng **${stoppedCount}** tác vụ chụp định kỳ.`,
+      });
+      broadcast('chatMessage', msg);
+      return msg;
+    }
+    const parts = rest.split(/\s+/);
+    const sec = parseDurationToSeconds(parts[0]);
+    if (!sec || sec < 5) {
+      const msg = store.addMessage({
+        role: 'assistant',
+        text: '⚠️ Khoảng thời gian chụp định kỳ tối thiểu là **5 giây** (VD: `/every 30s` hoặc `/every 5m https://vnexpress.net`).',
+      });
+      broadcast('chatMessage', msg);
+      return msg;
+    }
+    const targetUrl = parts[1] || '';
+    const job = scheduler.createJob({
+      url: targetUrl,
+      intervalSec: sec,
+      captureMode: 'viewport',
+    });
+    const msg = store.addMessage({
+      role: 'assistant',
+      text: `⏱️ Đã kích hoạt tác vụ chụp định kỳ chạy ngầm **${job.name}** (mỗi **${job.intervalSec}s**). Ảnh được lưu tự động vào \`/media/DATA/mybrowser/screenshots\` và có thể ghép **Timelapse MP4** bất kỳ lúc nào.`,
+    });
+    broadcast('chatMessage', msg);
+    return msg;
+  }
+
+  // 5. Tab & Session lifecycle commands
+  if (lower === '/tabs') {
+    const tabs = await browser.syncTabs();
+    const lines = tabs.map(
+      (t, i) => `${i + 1}. ${t.active ? '🟢 **[Đang xem]** ' : '🔵 '}[${t.title || t.url}](${t.url})`
+    );
+    const msg = store.addMessage({
+      role: 'assistant',
+      text: `🗂️ **Đang mở ${tabs.length} tab trên Chrome:**\n${lines.join('\n') || '_Không có tab_'}`,
+    });
+    broadcast('chatMessage', msg);
+    return msg;
+  }
+
+  if (lower === '/close' || lower === 'đóng tab') {
+    const active = await browser.cdp.getActivePage();
+    await browser.closeSessionOrTab({ targetId: active?.id });
+    const msg = store.addMessage({
+      role: 'assistant',
+      text: `✕ Đã đóng tab **${active?.title || active?.url || ''}**. Bạn có thể mở lại bất cứ lúc nào từ thẻ phiên bên trên.`,
+    });
+    broadcast('chatMessage', msg);
+    return msg;
+  }
+
+  if (lower === '/close all') {
+    const tabs = await browser.cdp.listPages();
+    for (const t of tabs) {
+      await browser.cdp.closeTab(t.id);
+    }
+    await browser.syncTabs();
+    const msg = store.addMessage({
+      role: 'assistant',
+      text: `🧹 Đã đóng tất cả **${tabs.length} tab** và đưa Chrome về trang trắng sẵn sàng.`,
+    });
+    broadcast('chatMessage', msg);
+    return msg;
+  }
+
+  if (lower === '/reopen' || lower === 'mở lại') {
+    const lastClosed = store.state.sessions.find((s) => s.status === 'closed');
+    if (!lastClosed) {
+      const msg = store.addMessage({
+        role: 'assistant',
+        text: 'ℹ️ Chưa có phiên đã đóng nào trong lịch sử để mở lại.',
+      });
+      broadcast('chatMessage', msg);
+      return msg;
+    }
+    const { session } = await browser.reopenSession(lastClosed.id);
+    let snapMedia = null;
+    if (store.state.settings.autoSnapOnOpen) {
+      try {
+        snapMedia = await mediaService.captureScreenshot({ targetId: session.targetId, mode: 'viewport' });
+      } catch {}
+    }
+    const msg = store.addMessage({
+      role: 'assistant',
+      type: 'session',
+      text: `🔄 Đã mở lại phiên **[${session.title || session.url}](${session.url})**`,
+      session,
+      media: snapMedia,
+    });
+    broadcast('chatMessage', msg);
+    return msg;
+  }
+
+  // 6. Quick Browser Navigation commands
+  if (lower === '/reload' || lower === '/f5') {
+    const active = await browser.cdp.getActivePage();
+    if (active) await browser.cdp.reloadTab(active.id, true);
+    const msg = store.addMessage({ role: 'assistant', text: `🔃 Đã tải lại trang **${active?.title || ''}**.` });
+    broadcast('chatMessage', msg);
+    return msg;
+  }
+  if (lower === '/back') {
+    const active = await browser.cdp.getActivePage();
+    if (active) await browser.cdp.navigateHistory(active.id, -1);
+    const msg = store.addMessage({ role: 'assistant', text: '⬅️ Đã quay lại trang trước.' });
+    broadcast('chatMessage', msg);
+    return msg;
+  }
+  if (lower === '/forward') {
+    const active = await browser.cdp.getActivePage();
+    if (active) await browser.cdp.navigateHistory(active.id, 1);
+    const msg = store.addMessage({ role: 'assistant', text: '➡️ Đã tiến tới trang tiếp theo.' });
+    broadcast('chatMessage', msg);
+    return msg;
+  }
+  if (lower.startsWith('/scroll')) {
+    const dir = lower.includes('up') ? -700 : 700;
+    const active = await browser.cdp.getActivePage();
+    if (active) await browser.cdp.scrollTab(active.id, dir);
+    const msg = store.addMessage({
+      role: 'assistant',
+      text: dir < 0 ? '⬆️ Đã cuộn trang lên.' : '⬇️ Đã cuộn trang xuống.',
+    });
+    broadcast('chatMessage', msg);
+    return msg;
+  }
+
+  // 7. Default: Open URL (or /open <url>, /here <url>, or Google search fallback)
+  let rawTarget = text;
+  let forceNewTab = options.newTab ?? null;
+  if (lower.startsWith('/open ')) {
+    rawTarget = text.slice(6).trim();
+    forceNewTab = true;
+  } else if (lower.startsWith('/here ')) {
+    rawTarget = text.slice(6).trim();
+    forceNewTab = false;
+  }
+
+  const { session } = await browser.openUrl(rawTarget, { newTab: forceNewTab });
+  let snapMedia = null;
+  if (store.state.settings.autoSnapOnOpen) {
+    try {
+      snapMedia = await mediaService.captureScreenshot({
+        targetId: session.targetId,
+        mode: 'viewport',
+        postToChat: false,
+      });
+    } catch {
+      // ignore snapshot failure on heavy pages
+    }
+  }
+
+  const reply = store.addMessage({
+    role: 'assistant',
+    type: 'session',
+    text: `🌐 Đã mở **[${session.title || session.url}](${session.url})** trên Chrome máy chủ`,
+    session,
+    media: snapMedia,
+  });
+  broadcast('chatMessage', reply);
+  broadcast('tabsUpdated', { tabs: await browser.cdp.listPages(), sessions: store.state.sessions });
+  return reply;
+}
+
+// ---- Auth & Bootstrap Routes ----
+app.get('/api/auth/check', (req, res) => {
+  res.json({
+    authRequired: isAuthRequired(),
+    authenticated: checkRequestAuth(req),
+  });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const { pin } = req.body || {};
+  if (!isAuthRequired()) {
+    return res.json({ ok: true, token: '' });
+  }
+  const hashed = hashPin(pin || '');
+  if (hashed !== store.state.settings.pinHash) {
+    return res.status(401).json({ error: 'Mã PIN không chính xác' });
+  }
+  return res.json({
+    ok: true,
+    token: makeAuthToken(store.state.settings.pinHash),
+  });
+});
+
+app.get('/api/bootstrap', requireAuth, async (req, res) => {
+  try {
+    const status = await browser.getStatus();
+    store.syncOpenTabs(status.tabs || []);
+    res.json({
+      lanIps: getLanAddresses(),
+      port: PORT,
+      status,
+      recording: mediaService.getRecordingStatus(),
+      storage: store.getStorageStats(),
+      messages: store.state.messages,
+      sessions: store.state.sessions,
+      bookmarks: store.state.bookmarks,
+      media: store.state.media,
+      schedules: store.state.schedules,
+      settings: {
+        ...store.state.settings,
+        pinEnabled: Boolean(store.state.settings.pinHash),
+        pinHash: undefined,
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ---- Chat Routes ----
+app.post('/api/chat', requireAuth, async (req, res) => {
+  try {
+    const reply = await handleChatInput(req.body?.text, { newTab: req.body?.newTab });
+    res.json({ ok: true, reply });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/chat', requireAuth, (req, res) => {
+  const messages = store.clearMessages();
+  broadcast('chatCleared', messages);
+  res.json({ ok: true, messages });
+});
+
+// ---- Tabs & Sessions Routes ----
+app.get('/api/tabs', requireAuth, async (req, res) => {
+  const tabs = await browser.syncTabs();
+  res.json({ tabs, sessions: store.state.sessions });
+});
+
+app.post('/api/tabs/open', requireAuth, async (req, res) => {
+  try {
+    const result = await browser.openUrl(req.body?.url || 'https://www.google.com', {
+      newTab: req.body?.newTab ?? true,
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/tabs/:id/activate', requireAuth, async (req, res) => {
+  try {
+    await browser.cdp.activateTab(req.params.id);
+    const tabs = await browser.syncTabs();
+    res.json({ ok: true, tabs });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/tabs/:id/navigate', requireAuth, async (req, res) => {
+  try {
+    const url = browser.normalizeUrl(req.body?.url) || req.body?.url;
+    await browser.cdp.activateTab(req.params.id);
+    const info = await browser.cdp.navigateTab(req.params.id, url);
+    const tabs = await browser.syncTabs();
+    res.json({ ok: true, info, tabs });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/tabs/:id/reload', requireAuth, async (req, res) => {
+  try {
+    await browser.cdp.reloadTab(req.params.id, Boolean(req.body?.ignoreCache));
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/tabs/:id/history', requireAuth, async (req, res) => {
+  try {
+    const delta = Number(req.body?.delta) || -1;
+    await browser.cdp.navigateHistory(req.params.id, delta);
+    setTimeout(() => browser.syncTabs().catch(() => {}), 800);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/tabs/:id/scroll', requireAuth, async (req, res) => {
+  try {
+    await browser.cdp.scrollTab(req.params.id, Number(req.body?.deltaY) || 600);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/tabs/:id', requireAuth, async (req, res) => {
+  try {
+    const result = await browser.closeSessionOrTab({ targetId: req.params.id });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/sessions/:id/reopen', requireAuth, async (req, res) => {
+  try {
+    const { session, reused } = await browser.reopenSession(req.params.id);
+    const msg = store.addMessage({
+      role: 'assistant',
+      type: 'session',
+      text: reused
+        ? `👁️ Đã chuyển sang tab đang mở **[${session.title || session.url}](${session.url})**`
+        : `🔄 Đã mở lại phiên **[${session.title || session.url}](${session.url})**`,
+      session,
+    });
+    broadcast('chatMessage', msg);
+    res.json({ ok: true, session, reused });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/sessions/:id/close', requireAuth, async (req, res) => {
+  try {
+    const result = await browser.closeSessionOrTab({ sessionId: req.params.id });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/sessions/:id', requireAuth, (req, res) => {
+  store.deleteSession(req.params.id);
+  broadcast('tabsUpdated', { tabs: [], sessions: store.state.sessions });
+  res.json({ ok: true });
+});
+
+// ---- Bookmarks Routes ----
+app.post('/api/bookmarks', requireAuth, (req, res) => {
+  const url = browser.normalizeUrl(req.body?.url) || req.body?.url;
+  if (!url) return res.status(400).json({ error: 'Thiếu URL' });
+  const bm = store.addBookmark({ title: req.body?.title, url });
+  res.json({ ok: true, bookmark: bm, bookmarks: store.state.bookmarks });
+});
+
+app.delete('/api/bookmarks/:id', requireAuth, (req, res) => {
+  store.removeBookmark(req.params.id);
+  res.json({ ok: true, bookmarks: store.state.bookmarks });
+});
+
+// ---- Screenshot, PDF, Video Recording & Timelapse Routes ----
+app.post('/api/capture/screenshot', requireAuth, async (req, res) => {
+  try {
+    const media = await mediaService.captureScreenshot({
+      targetId: req.body?.targetId || null,
+      mode: req.body?.mode || 'viewport',
+      postToChat: req.body?.postToChat !== false,
+    });
+    res.json({ ok: true, media });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/capture/pdf', requireAuth, async (req, res) => {
+  try {
+    const media = await mediaService.capturePdf({
+      targetId: req.body?.targetId || null,
+      postToChat: req.body?.postToChat !== false,
+    });
+    res.json({ ok: true, media });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/record/status', requireAuth, (req, res) => {
+  res.json(mediaService.getRecordingStatus());
+});
+
+app.post('/api/record/start', requireAuth, async (req, res) => {
+  try {
+    const status = await mediaService.startRecording({
+      maxDurationSec: Number(req.body?.maxDurationSec) || 0,
+      fps: req.body?.fps,
+      withAudio: req.body?.withAudio,
+    });
+    res.json({ ok: true, status });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/record/stop', requireAuth, async (req, res) => {
+  try {
+    const media = await mediaService.stopRecording();
+    res.json({ ok: true, media });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/timelapse', requireAuth, async (req, res) => {
+  try {
+    const media = await mediaService.buildTimelapse({
+      seriesId: req.body?.seriesId || null,
+      fps: Number(req.body?.fps) || 8,
+    });
+    res.json({ ok: true, media });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ---- Schedules Routes ----
+app.get('/api/schedules', requireAuth, (req, res) => {
+  res.json({ schedules: scheduler.listJobs() });
+});
+
+app.post('/api/schedules', requireAuth, (req, res) => {
+  try {
+    const job = scheduler.createJob(req.body || {});
+    res.json({ ok: true, job, schedules: scheduler.listJobs() });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/schedules/stop-all', requireAuth, (req, res) => {
+  const stopped = scheduler.stopAllJobs();
+  res.json({ ok: true, stopped, schedules: scheduler.listJobs() });
+});
+
+app.post('/api/schedules/:id/toggle', requireAuth, (req, res) => {
+  try {
+    const job = scheduler.toggleJob(req.params.id, req.body?.enabled ?? null);
+    res.json({ ok: true, job, schedules: scheduler.listJobs() });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/schedules/:id/run', requireAuth, async (req, res) => {
+  try {
+    const media = await scheduler.runJobOnce(req.params.id);
+    res.json({ ok: true, media, schedules: scheduler.listJobs() });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/schedules/:id', requireAuth, (req, res) => {
+  scheduler.deleteJob(req.params.id);
+  res.json({ ok: true, schedules: scheduler.listJobs() });
+});
+
+// ---- Media & System Routes ----
+app.get('/api/media', requireAuth, (req, res) => {
+  res.json({ media: store.state.media, storage: store.getStorageStats() });
+});
+
+app.delete('/api/media/:id', requireAuth, (req, res) => {
+  const ok = store.deleteMedia(req.params.id);
+  res.json({ ok, storage: store.getStorageStats() });
+});
+
+app.get('/api/system/status', requireAuth, async (req, res) => {
+  res.json({
+    status: await browser.getStatus(),
+    recording: mediaService.getRecordingStatus(),
+    storage: store.getStorageStats(),
+  });
+});
+
+app.post('/api/system/restart-chrome', requireAuth, async (req, res) => {
+  try {
+    await browser.restartChrome();
+    res.json({ ok: true, status: await browser.getStatus() });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/settings', requireAuth, (req, res) => {
+  const body = req.body || {};
+  const s = store.state.settings;
+  if (body.openInNewTab !== undefined) s.openInNewTab = Boolean(body.openInNewTab);
+  if (body.autoSnapOnOpen !== undefined) s.autoSnapOnOpen = Boolean(body.autoSnapOnOpen);
+  if (body.defaultFps !== undefined) s.defaultFps = Math.max(5, Math.min(60, Number(body.defaultFps) || 24));
+  if (body.recordAudio !== undefined) s.recordAudio = Boolean(body.recordAudio);
+  if (body.retentionMaxGB !== undefined) s.retentionMaxGB = Math.max(0, Number(body.retentionMaxGB) || 0);
+  if (body.retentionMaxDays !== undefined) s.retentionMaxDays = Math.max(0, Number(body.retentionMaxDays) || 0);
+
+  let newToken = null;
+  if (body.newPin !== undefined) {
+    const pinStr = String(body.newPin).trim();
+    s.pinHash = pinStr ? hashPin(pinStr) : '';
+    newToken = s.pinHash ? makeAuthToken(s.pinHash) : '';
+  }
+
+  store.saveNow();
+  store.enforceRetention();
+
+  res.json({
+    ok: true,
+    token: newToken,
+    settings: {
+      ...s,
+      pinEnabled: Boolean(s.pinHash),
+      pinHash: undefined,
+    },
+  });
+});
+
+// Strict 404 for unknown API or media paths (never fall through to SPA HTML)
+app.use('/api/*', (req, res) => res.status(404).json({ error: 'API endpoint not found' }));
+app.use('/media/*', (req, res) => res.status(404).json({ error: 'Media file not found' }));
+
+// SPA fallback
+app.get('*', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
+// ---- Startup & Graceful Shutdown ----
+async function start() {
+  console.log(`[MyBrowserPortal] Initializing X11 Display & Headed Chrome (Data: ${DATA_DIR})...`);
+  await browser.init();
+  scheduler.init();
+
+  server.listen(PORT, HOST, () => {
+    const ips = getLanAddresses();
+    console.log(`[MyBrowserPortal] Listening on http://${HOST}:${PORT}`);
+    for (const ip of ips) {
+      console.log(`  -> LAN Access: http://${ip}:${PORT}`);
+    }
+  });
+}
+
+async function gracefulStop(sig) {
+  console.log(`[MyBrowserPortal] Received ${sig}, shutting down cleanly...`);
+  scheduler.shutdown();
+  if (mediaService.recording) {
+    await mediaService.stopRecording();
+  }
+  store.saveNow();
+  await browser.shutdown();
+  process.exit(0);
+}
+
+process.on('SIGINT', () => gracefulStop('SIGINT'));
+process.on('SIGTERM', () => gracefulStop('SIGTERM'));
+
+start().catch((err) => {
+  console.error('[MyBrowserPortal] Fatal startup error:', err);
+  process.exit(1);
+});
