@@ -146,6 +146,7 @@ Then open **`http://<your-server-lan-ip>:3456`** from any device on your network
 | `/every stop` | Pause all active periodic screenshot schedules |
 | `/reload`, `/back`, `/forward` | Reload or navigate browser history on the active tab |
 | `/scroll down` / `/scroll up` | Smooth-scroll the active webpage |
+| `/clear` | Clear chat message history |
 | `/help` | Show all available chat commands |
 
 ---
@@ -155,7 +156,7 @@ Then open **`http://<your-server-lan-ip>:3456`** from any device on your network
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `GET` | `/api/bootstrap` | Load full portal state, open Chrome tabs, active recording, schedules & disk stats |
-| `POST` | `/api/chat` | Execute a URL navigation or slash command |
+| `POST` / `DELETE` | `/api/chat`, `/api/chat/:id` | Execute a URL/command, delete a single chat message, or clear chat history |
 | `GET` / `POST` | `/api/tabs`, `/api/tabs/open`, `/api/tabs/close-all` | List open Chrome tabs, open a new tab, or close all tabs at once |
 | `POST` / `DELETE` | `/api/tabs/:id/*` | Activate, navigate, reload, scroll, or close a specific Chrome tab |
 | `POST` | `/api/sessions/:id/reopen` | Reopen a closed session or focus its active tab |

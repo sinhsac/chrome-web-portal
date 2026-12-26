@@ -130,10 +130,29 @@ class StateStore {
     return entry;
   }
 
-  clearMessages() {
+  deleteMessage(msgId) {
+    const before = this.state.messages.length;
+    this.state.messages = this.state.messages.filter((m) => m.id !== msgId);
+    if (this.state.messages.length !== before) {
+      this.saveNow();
+      return true;
+    }
+    return false;
+  }
+
+  clearMessages({ includeClosedSessions = false } = {}) {
     this.state.messages = this._defaultState().messages;
+    if (includeClosedSessions) {
+      this.state.sessions = this.state.sessions.filter((s) => s.status === 'open');
+    }
     this.saveNow();
     return this.state.messages;
+  }
+
+  clearClosedSessions() {
+    this.state.sessions = this.state.sessions.filter((s) => s.status === 'open');
+    this.saveNow();
+    return this.state.sessions;
   }
 
   // ---- Sessions (URL visit & tab lifecycle history) ----

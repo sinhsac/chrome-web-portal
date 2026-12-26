@@ -435,18 +435,42 @@ select {
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 4px 12px;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 10px;
   background: var(--bg);
   border-bottom: 1px solid var(--border);
   font-size: 11px;
   font-family: monospace;
   color: var(--text-muted);
+}
+.telemetry-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   overflow-x: auto;
   scrollbar-width: none;
 }
-.telemetry-strip::-webkit-scrollbar {
+.telemetry-left::-webkit-scrollbar {
   display: none;
+}
+.telem-clear-btn {
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-family: var(--font);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.telem-clear-btn:hover {
+  color: var(--red);
+  border-color: var(--red);
+  background: var(--red-soft);
 }
 .telem-item {
   white-space: nowrap;
@@ -828,6 +852,22 @@ select {
   font-size: 11px;
   color: var(--text-muted);
   margin-top: 3px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.msg-del-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0.65;
+  padding: 0 3px;
+}
+.msg-del-btn:hover {
+  color: var(--red);
+  opacity: 1;
 }
 
 /* Rich Session & Media Cards inside Chat */

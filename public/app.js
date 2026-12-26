@@ -249,8 +249,22 @@
             appendChatMessageDom(msg.payload, true);
           }
         } else if (msg.type === 'chatCleared') {
-          state.messages = msg.payload || [];
+          if (Array.isArray(msg.payload)) {
+            state.messages = msg.payload;
+          } else {
+            state.messages = msg.payload?.messages || [];
+            if (Array.isArray(msg.payload?.sessions)) {
+              state.sessions = msg.payload.sessions;
+              renderTabsAndSessions();
+            }
+          }
           renderAllChatMessages();
+        } else if (msg.type === 'chatMessageDeleted') {
+          const delId = msg.payload?.id;
+          if (delId) {
+            state.messages = state.messages.filter((m) => m.id !== delId);
+            document.querySelector(`.msg-row[data-msg-id="${CSS.escape(delId)}"]`)?.remove();
+          }
         } else if (msg.type === 'tabsUpdated') {
           if (Array.isArray(msg.payload.tabs)) state.tabs = msg.payload.tabs;
           if (Array.isArray(msg.payload.sessions)) state.sessions = msg.payload.sessions;
@@ -693,8 +707,9 @@
         <div class="side-item-actions">
           ${
             s.status === 'open'
-              ? `<button class="mini-btn danger" data-act="close-session" data-id="${escapeHtml(s.id)}" title="Đóng phiên">Đóng</button>`
-              : `<button class="mini-btn" data-act="reopen-session" data-id="${escapeHtml(s.id)}" title="Mở lại trên Chrome">Mở lại</button>`
+              ? `<button type="button" class="mini-btn danger" data-act="close-session" data-id="${escapeHtml(s.id)}" title="Đóng phiên">Đóng</button>`
+              : `<button type="button" class="mini-btn" data-act="reopen-session" data-id="${escapeHtml(s.id)}" title="Mở lại trên Chrome">Mở lại</button>
+                 <button type="button" class="mini-btn danger" data-act="del-session" data-id="${escapeHtml(s.id)}" title="Xoá khỏi lịch sử">🗑</button>`
           }
         </div>
       </div>`
@@ -800,12 +815,16 @@
       extraHtml = buildChatMediaHtml(msg.media);
     }
 
+    const canDel = msg.id && msg.id !== 'welcome-msg';
     row.innerHTML = `
       <div class="msg-bubble">
         <div>${renderMarkdownLite(msg.text)}</div>
         ${extraHtml}
       </div>
-      <div class="msg-time">${formatTime(msg.createdAt)}</div>
+      <div class="msg-time">
+        <span>${formatTime(msg.createdAt)}</span>
+        ${canDel ? `<button type="button" class="msg-del-btn" data-act="del-chat-msg" data-id="${escapeHtml(msg.id)}" title="Xoá tin nhắn này">🗑 Xoá</button>` : ''}
+      </div>
     `;
     box.appendChild(row);
     if (scroll) {
@@ -2284,9 +2303,43 @@
       toast('✅ Chrome đã sẵn sàng!');
     });
 
-    $('clearChatBtn').addEventListener('click', async () => {
-      await api('/api/chat', { method: 'DELETE' });
-      toast('🧹 Đã làm mới khung Chat');
+    function openClearHistoryModal() {
+      $('clearHistoryModal')?.classList.remove('hidden');
+    }
+    function closeClearHistoryModal() {
+      $('clearHistoryModal')?.classList.add('hidden');
+    }
+
+    $('topClearChatBtn')?.addEventListener('click', openClearHistoryModal);
+    $('clearChatBtn')?.addEventListener('click', openClearHistoryModal);
+    $('cancelClearModalBtn')?.addEventListener('click', closeClearHistoryModal);
+    $('clearHistoryModal')?.addEventListener('click', (ev) => {
+      if (ev.target === $('clearHistoryModal')) closeClearHistoryModal();
+    });
+
+    $('confirmClearChatOnlyBtn')?.addEventListener('click', async () => {
+      const res = await api('/api/chat', { method: 'DELETE' });
+      state.messages = res.messages || [];
+      renderAllChatMessages();
+      closeClearHistoryModal();
+      toast('🧹 Đã xoá sạch tin nhắn khung Chat!');
+    });
+
+    $('confirmClearChatAndSesBtn')?.addEventListener('click', async () => {
+      const res = await api('/api/chat?clearSessions=1', { method: 'DELETE' });
+      state.messages = res.messages || [];
+      if (Array.isArray(res.sessions)) state.sessions = res.sessions;
+      renderAllChatMessages();
+      renderTabsAndSessions();
+      closeClearHistoryModal();
+      toast('🗑️ Đã xoá sạch lịch sử Chat & danh sách URL đã đóng!');
+    });
+
+    $('clearSessionsBtn')?.addEventListener('click', async () => {
+      const res = await api('/api/sessions', { method: 'DELETE' });
+      if (Array.isArray(res.sessions)) state.sessions = res.sessions;
+      renderTabsAndSessions();
+      toast('🧹 Đã dọn sạch lịch sử phiên URL đã đóng');
     });
 
     $('settingsForm').addEventListener('submit', async (ev) => {
@@ -2447,6 +2500,18 @@
           } else {
             await startRecordingFlow();
           }
+        } else if (act === 'open-clear-modal') {
+          $('clearHistoryModal')?.classList.remove('hidden');
+        } else if (act === 'del-chat-msg') {
+          ev.stopPropagation();
+          state.messages = state.messages.filter((m) => m.id !== id);
+          btn.closest('.msg-row')?.remove();
+          await api(`/api/chat/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        } else if (act === 'del-session') {
+          ev.stopPropagation();
+          state.sessions = state.sessions.filter((s) => s.id !== id);
+          renderTabsAndSessions();
+          await api(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
         } else if (act === 'open-mission-tab') {
           switchView('schedules');
           $('msnUrl')?.focus();

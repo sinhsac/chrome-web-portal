@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=20261227-r1" />
+  <link rel="stylesheet" href="/styles.css?v=20261227-r2" />
 </head>
 <body>
   <!-- Optional PIN Auth Overlay -->
@@ -69,6 +69,7 @@
         <section class="side-section">
           <div class="side-section-head">
             <span>🕘 LỊCH SỬ PHIÊN URL</span>
+            <button id="clearSessionsBtn" class="mini-btn danger" title="Xoá toàn bộ lịch sử phiên URL đã đóng">Xoá cũ</button>
           </div>
           <div id="sessionsList" class="side-list"></div>
         </section>
@@ -142,10 +143,15 @@
 
       <!-- Mars Rover Real-Time Mission Control Telemetry Bar -->
       <div id="telemetryStrip" class="telemetry-strip">
-        <span class="telem-item">🛰️ <b id="telemStatusLbl">ROVER ONLINE</b></span>
-        <span class="telem-item">CPU: <b id="telemCpu">--%</b></span>
-        <span class="telem-item">RAM: <b id="telemRam">--/-- GB</b></span>
-        <span class="telem-item" id="telemMissionPill" style="display:none">🤖 <b id="telemMissionText"></b></span>
+        <div class="telemetry-left">
+          <span class="telem-item">🛰️ <b id="telemStatusLbl">ROVER SNAP</b></span>
+          <span class="telem-item">CPU: <b id="telemCpu">--%</b></span>
+          <span class="telem-item">RAM: <b id="telemRam">--/-- GB</b></span>
+          <span class="telem-item" id="telemMissionPill" style="display:none">🤖 <b id="telemMissionText"></b></span>
+        </div>
+        <button type="button" id="topClearChatBtn" class="telem-clear-btn" title="Xoá lịch sử tin nhắn Chat / Phiên URL">
+          🗑 Xoá Chat
+        </button>
       </div>
 
       <!-- Always-Visible Active Recording Control Banner (Shows across Chat, Live, Gallery, Schedules!) -->
@@ -189,6 +195,7 @@
               <button type="button" class="chip" data-cmd="/every 30s">⏱️ Định kỳ 30s</button>
               <button type="button" class="chip" data-cmd="/reopen">🔄 Mở lại tab</button>
               <button type="button" class="chip" data-cmd="/pdf">📄 PDF</button>
+              <button type="button" class="chip" data-act="open-clear-modal">🗑 Xoá Chat</button>
               <button type="button" class="chip" data-cmd="/help">❓ Lệnh</button>
             </div>
 
@@ -553,6 +560,26 @@
     </div>
   </div>
 
+  <!-- Clear Chat & Session History Confirmation Modal -->
+  <div id="clearHistoryModal" class="modal hidden">
+    <div class="modal-card auth-card">
+      <div class="brand-badge">🧹</div>
+      <h3>Xoá lịch sử Chat</h3>
+      <p class="muted-sm">Các file Video &amp; Ảnh đã lưu trong <b>Thư viện</b> vẫn được giữ an toàn 100%.</p>
+      <div style="display:flex;flex-direction:column;gap:8px;margin-top:6px">
+        <button type="button" id="confirmClearChatOnlyBtn" class="btn btn-primary w-full">
+          🧹 Chỉ xoá tin nhắn khung Chat
+        </button>
+        <button type="button" id="confirmClearChatAndSesBtn" class="btn btn-tonal w-full" style="color:var(--red);border-color:var(--red)">
+          🗑️ Xoá cả Chat + Lịch sử URL đã đóng
+        </button>
+        <button type="button" id="cancelClearModalBtn" class="btn btn-ghost w-full">
+          Huỷ bỏ
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- Lightbox / Cinema Video Player Modal -->
   <div id="mediaModal" class="modal hidden">
     <div class="modal-card media-viewer-card">
@@ -571,6 +598,6 @@
   </div>
 
   <div id="toastContainer" class="toast-container"></div>
-  <script src="/app.js?v=20261227-r1"></script>
+  <script src="/app.js?v=20261227-r2"></script>
 </body>
 </html>

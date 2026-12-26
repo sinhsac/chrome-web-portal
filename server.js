@@ -397,14 +397,21 @@ async function handleChatInput(rawInput, options = {}) {
   const text = String(rawInput || '').trim();
   if (!text) throw new Error('Nội dung trống');
 
+  const lower = text.toLowerCase();
+
+  // 0. Clear chat command (/clear)
+  if (lower === '/clear' || lower === 'xoá chat' || lower === 'xóa chat') {
+    const messages = store.clearMessages();
+    broadcast('chatCleared', { messages, sessions: store.state.sessions });
+    return { cleared: true };
+  }
+
   const userMsg = store.addMessage({
     role: 'user',
     type: 'text',
     text,
   });
   broadcast('chatMessage', userMsg);
-
-  const lower = text.toLowerCase();
 
   // 1. Help command
   if (lower === '/help' || lower === 'help' || lower === 'trợ giúp') {
@@ -429,6 +436,7 @@ async function handleChatInput(rawInput, options = {}) {
         '- `/every 30s [url]` hoặc `/every 5m [url]` → Chụp ảnh định kỳ chạy ngầm',
         '- `/every stop` → Tạm dừng tất cả lịch chụp định kỳ',
         '- `/reload` | `/back` | `/forward` | `/scroll down` | `/scroll up` → Điều hướng trang hiện tại',
+        '- `/clear` → Xoá nhanh lịch sử khung Chat',
       ].join('\n'),
     });
     broadcast('chatMessage', reply);
@@ -747,9 +755,23 @@ app.post('/api/chat', requireAuth, async (req, res) => {
 });
 
 app.delete('/api/chat', requireAuth, (req, res) => {
-  const messages = store.clearMessages();
-  broadcast('chatCleared', messages);
-  res.json({ ok: true, messages });
+  const includeClosedSessions =
+    req.query.clearSessions === '1' || Boolean(req.body?.clearSessions);
+  const messages = store.clearMessages({ includeClosedSessions });
+  broadcast('chatCleared', { messages, sessions: store.state.sessions });
+  res.json({ ok: true, messages, sessions: store.state.sessions });
+});
+
+app.delete('/api/chat/:id', requireAuth, (req, res) => {
+  const ok = store.deleteMessage(req.params.id);
+  if (ok) broadcast('chatMessageDeleted', { id: req.params.id });
+  res.json({ ok });
+});
+
+app.delete('/api/sessions', requireAuth, (req, res) => {
+  const sessions = store.clearClosedSessions();
+  broadcast('tabsUpdated', { tabs: null, sessions });
+  res.json({ ok: true, sessions });
 });
 
 // ---- Tabs & Sessions Routes ----
