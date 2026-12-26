@@ -78,10 +78,33 @@ class MediaService extends EventEmitter {
     });
   }
 
-  // ---- Screenshots (Viewport, Full-Page, or Full X11 Display) ----
+  normalizeRegion(region) {
+    if (!region || typeof region !== 'object') return null;
+    const maxW = this.browser.width || 1920;
+    const maxH = this.browser.height || 1080;
+
+    let x = Math.max(0, Math.min(maxW - 64, Math.floor(Number(region.x) || 0)));
+    let y = Math.max(0, Math.min(maxH - 64, Math.floor(Number(region.y) || 0)));
+    // Align to even pixel coordinates for crisp YUV420p H.264 blocks
+    x -= x % 2;
+    y -= y % 2;
+
+    let width = Math.max(64, Math.min(maxW - x, Math.floor(Number(region.width) || 0)));
+    let height = Math.max(64, Math.min(maxH - y, Math.floor(Number(region.height) || 0)));
+    width -= width % 2;
+    height -= height % 2;
+
+    if (width < 64 || height < 64) return null;
+    if (x === 0 && y === 0 && width >= maxW && height >= maxH) return null;
+
+    return { x, y, width, height };
+  }
+
+  // ---- Screenshots (Viewport, Full-Page, Region, or Full X11 Display) ----
   async captureScreenshot({
     targetId = null,
-    mode = 'viewport', // 'viewport' | 'fullpage' | 'x11'
+    mode = 'viewport', // 'viewport' | 'fullpage' | 'x11' | 'region'
+    region = null,
     seriesId = null,
     postToChat = false,
   } = {}) {
@@ -91,13 +114,19 @@ class MediaService extends EventEmitter {
         (await this.browser.cdp.getActivePage())
       : await this.browser.cdp.getActivePage();
 
+    const effectiveRegion =
+      this.normalizeRegion(region) ||
+      (mode === 'region' ? this.normalizeRegion(this.store.state.settings.recordRegion) : null);
+
     let buffer;
-    let width = this.browser.width;
-    let height = this.browser.height;
+    let width = effectiveRegion ? effectiveRegion.width : this.browser.width;
+    let height = effectiveRegion ? effectiveRegion.height : this.browser.height;
     let title = (active && active.title) || 'Chrome Screen';
     let url = (active && active.url) || '';
 
-    if (mode === 'x11' || !active) {
+    if (effectiveRegion) {
+      buffer = await this.browser.captureX11JpegBuffer(2, effectiveRegion);
+    } else if (mode === 'x11' || !active) {
       buffer = await this.browser.captureX11JpegBuffer(2);
     } else {
       try {
@@ -161,8 +190,13 @@ class MediaService extends EventEmitter {
     }
 
     if (postToChat) {
-      const modeLabel =
-        mode === 'fullpage' ? 'Toàn trang cuộn dài' : mode === 'x11' ? 'Toàn màn hình X11' : 'Khung nhìn Tab';
+      const modeLabel = effectiveRegion
+        ? `Vùng chọn (${effectiveRegion.width}×${effectiveRegion.height})`
+        : mode === 'fullpage'
+        ? 'Toàn trang cuộn dài'
+        : mode === 'x11'
+        ? 'Toàn màn hình X11'
+        : 'Khung nhìn Tab';
       const msg = this.store.addMessage({
         role: 'assistant',
         type: 'media',
@@ -233,6 +267,9 @@ class MediaService extends EventEmitter {
       elapsedSec,
       maxDurationSec: this.recording.maxDurationSec,
       currentBytes,
+      region: this.recording.region || null,
+      width: this.recording.width,
+      height: this.recording.height,
       url: this.recording.url,
       title: this.recording.title,
     };
@@ -242,6 +279,7 @@ class MediaService extends EventEmitter {
     maxDurationSec = 0, // 0 = manual stop (unlimited, capped safely at 6 hours)
     fps = null,
     withAudio = null,
+    region = undefined,
   } = {}) {
     if (this.recording) {
       throw new Error('Đang có một phiên quay video đang chạy. Hãy bấm Dừng trước khi quay phiên mới.');
@@ -253,7 +291,20 @@ class MediaService extends EventEmitter {
     const title = (active && active.title) || 'Chrome Recording';
     const domainSlug = this._safeSlug(this.store.extractDomain(url));
     const ts = this._timestampSlug();
-    const filename = `rec_${domainSlug}_${ts}.mp4`;
+
+    const activeRegion =
+      region !== undefined
+        ? this.normalizeRegion(region)
+        : this.normalizeRegion(this.store.state.settings.recordRegion);
+
+    const recX = activeRegion ? activeRegion.x : 0;
+    const recY = activeRegion ? activeRegion.y : 0;
+    const recW = activeRegion ? activeRegion.width : this.browser.width;
+    const recH = activeRegion ? activeRegion.height : this.browser.height;
+
+    const filename = activeRegion
+      ? `rec_${domainSlug}_${recW}x${recH}_${ts}.mp4`
+      : `rec_${domainSlug}_${ts}.mp4`;
     const absPath = path.join(this.store.dirs.recordings, filename);
 
     const targetFps = Math.max(5, Math.min(60, Number(fps) || this.store.state.settings.defaultFps || 24));
@@ -272,11 +323,11 @@ class MediaService extends EventEmitter {
       '-framerate',
       String(targetFps),
       '-video_size',
-      `${this.browser.width}x${this.browser.height}`,
+      `${recW}x${recH}`,
       '-draw_mouse',
       '1',
       '-i',
-      `${this.browser.display}.0`,
+      `${this.browser.display}.0+${recX},${recY}`,
     ];
 
     if (useAudio) {
@@ -328,6 +379,9 @@ class MediaService extends EventEmitter {
       absPath,
       fps: targetFps,
       withAudio: useAudio,
+      region: activeRegion,
+      width: recW,
+      height: recH,
       url,
       title,
       startedAt: new Date().toISOString(),
@@ -466,19 +520,20 @@ class MediaService extends EventEmitter {
       thumbRelPath,
       sizeBytes: stat.size,
       durationSec: probedDuration || fallbackDuration,
-      width: this.browser.width,
-      height: this.browser.height,
+      width: rec.width || this.browser.width,
+      height: rec.height || this.browser.height,
       url: rec.url,
       title: rec.title,
       withAudio: rec.withAudio,
     });
 
+    const regionTag = rec.region ? `, vùng ${rec.region.width}×${rec.region.height}` : '';
     const msg = this.store.addMessage({
       role: 'assistant',
       type: 'media',
       text: `🎬 Đã lưu video quay màn hình (**${media.durationSec}s**, ${(stat.size / (1024 * 1024)).toFixed(
         2
-      )} MB${rec.withAudio ? ', có âm thanh' : ''}) — **${rec.title}**`,
+      )} MB${regionTag}${rec.withAudio ? ', có âm thanh' : ''}) — **${rec.title}**`,
       media,
     });
 

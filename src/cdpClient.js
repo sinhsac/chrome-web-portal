@@ -453,6 +453,36 @@ class CDPClient extends EventEmitter {
           await conn.send('Input.insertText', { text: String(action.text) });
         }
       } else if (action.kind === 'key') {
+        if (action.key === 'ClearField' || action.key === 'Ctrl+A') {
+          // Select all & optionally delete inside active DOM element cleanly (works across React/Vue/OAuth inputs)
+          await conn.send('Runtime.evaluate', {
+            expression: `(() => {
+              const el = document.activeElement;
+              if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) {
+                if (typeof el.select === 'function') el.select();
+                if (${JSON.stringify(action.key)} === 'ClearField') {
+                  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement?.prototype || {}, 'value')?.set
+                    || Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement?.prototype || {}, 'value')?.set;
+                  if (setter && !el.isContentEditable) {
+                    setter.call(el, '');
+                  } else if (el.isContentEditable) {
+                    el.textContent = '';
+                  } else {
+                    el.value = '';
+                  }
+                  el.dispatchEvent(new Event('input', { bubbles: true }));
+                  el.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+              }
+            })()`,
+          });
+          return;
+        }
+
+        const isShiftTab = action.key === 'Shift+Tab';
+        const lookupKey = isShiftTab ? 'Tab' : action.key;
+        const modifiers = isShiftTab ? 8 : (action.modifiers || 0); // 8 = Shift in CDP
+
         const keyMap = {
           Enter: { windowsVirtualKeyCode: 13, key: 'Enter', code: 'Enter', text: '\r' },
           Backspace: { windowsVirtualKeyCode: 8, key: 'Backspace', code: 'Backspace' },
@@ -469,7 +499,7 @@ class CDPClient extends EventEmitter {
           End: { windowsVirtualKeyCode: 35, key: 'End', code: 'End' },
           ' ': { windowsVirtualKeyCode: 32, key: ' ', code: 'Space', text: ' ' },
         };
-        const mapped = keyMap[action.key];
+        const mapped = keyMap[lookupKey];
         if (mapped) {
           await conn.send('Input.dispatchKeyEvent', {
             type: 'rawKeyDown',
@@ -477,15 +507,15 @@ class CDPClient extends EventEmitter {
             code: mapped.code,
             windowsVirtualKeyCode: mapped.windowsVirtualKeyCode,
             nativeVirtualKeyCode: mapped.windowsVirtualKeyCode,
-            modifiers: action.modifiers || 0,
+            modifiers,
           });
-          if (mapped.text) {
+          if (mapped.text && !modifiers) {
             await conn.send('Input.dispatchKeyEvent', {
               type: 'char',
               text: mapped.text,
               key: mapped.key,
               code: mapped.code,
-              modifiers: action.modifiers || 0,
+              modifiers,
             });
           }
           await conn.send('Input.dispatchKeyEvent', {
@@ -494,10 +524,29 @@ class CDPClient extends EventEmitter {
             code: mapped.code,
             windowsVirtualKeyCode: mapped.windowsVirtualKeyCode,
             nativeVirtualKeyCode: mapped.windowsVirtualKeyCode,
-            modifiers: action.modifiers || 0,
+            modifiers,
           });
         } else if (action.key && action.key.length === 1) {
           await conn.send('Input.insertText', { text: action.key });
+        }
+      } else if (action.kind === 'loginFill') {
+        // Smart 1-click Login sequence: Clear -> Username -> Tab -> Clear -> Password -> Optional Enter
+        if (action.username !== undefined && action.username !== '') {
+          await this.dispatchInput({ kind: 'key', key: 'ClearField' });
+          await conn.send('Input.insertText', { text: String(action.username) });
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        if (action.tabToPassword !== false && action.password !== undefined && action.password !== '') {
+          await this.dispatchInput({ kind: 'key', key: 'Tab' });
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        if (action.password !== undefined && action.password !== '') {
+          await this.dispatchInput({ kind: 'key', key: 'ClearField' });
+          await conn.send('Input.insertText', { text: String(action.password) });
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        if (action.submit !== false) {
+          await this.dispatchInput({ kind: 'key', key: 'Enter' });
         }
       }
     } finally {

@@ -7,8 +7,15 @@
     currentView: 'chat',
     splitLive: false,
     liveMode: 'cdp',
+    canvasTool: 'interact', // 'interact' | 'crop'
     liveFrameWidth: 1920,
     liveFrameHeight: 1080,
+    screenWidth: 1920,
+    screenHeight: 1080,
+    viewportBounds: { x: 0, y: 88, width: 1920, height: 992 },
+    recordRegion: null, // { x, y, width, height } in 1920x1080 X11 coords
+    dragCropRect: null, // active drag preview in X11 coords
+    clickRipples: [], // [{ stageX, stageY, ts }]
     galleryFilter: 'all',
     gallerySearch: '',
     tabs: [],
@@ -152,8 +159,16 @@
           const p = msg.payload;
           state.liveFrameWidth = p.width || 1920;
           state.liveFrameHeight = p.height || 1080;
+          if (p.screenWidth) state.screenWidth = p.screenWidth;
+          if (p.screenHeight) state.screenHeight = p.screenHeight;
+          if (p.viewportBounds) state.viewportBounds = p.viewportBounds;
           $('liveScreenImg').src = `data:image/jpeg;base64,${p.data}`;
           $('liveEmptyHint').classList.add('hidden');
+          drawOverlayCanvas();
+        } else if (msg.type === 'regionUpdated') {
+          state.recordRegion = msg.payload || null;
+          renderRegionUi();
+          drawOverlayCanvas();
         } else if (msg.type === 'chatMessage') {
           if (!state.messages.some((m) => m.id === msg.payload.id)) {
             state.messages.push(msg.payload);
@@ -232,12 +247,74 @@
       const dur = formatDuration(state.recording.elapsedSec || 0);
       const max =
         state.recording.maxDurationSec > 0 ? `/${formatDuration(state.recording.maxDurationSec)}` : '';
-      lbl.textContent = `Dừng REC ${dur}${max}`;
+      const regTxt = state.recording.region
+        ? ` (${state.recording.region.width}×${state.recording.region.height})`
+        : '';
+      lbl.textContent = `Dừng REC ${dur}${max}${regTxt}`;
       sel.disabled = true;
     } else {
       btn.classList.remove('recording');
-      lbl.textContent = 'Quay Video';
+      lbl.textContent = state.recordRegion ? 'Quay Vùng' : 'Quay Video';
       sel.disabled = false;
+    }
+    renderRegionUi();
+  }
+
+  function renderRegionUi() {
+    const r = state.dragCropRect || state.recordRegion;
+    const badge = $('regionDimensionsBadge');
+    const topBtn = $('topRegionBtn');
+    const topLbl = $('topRegionLabel');
+    const clearBtn = $('clearRegionBtn');
+    const snapRegBtn = $('snapRegionBtn');
+
+    if (r) {
+      const txt = `Vùng: ${r.width}×${r.height} @ (${r.x},${r.y})`;
+      if (badge) {
+        badge.textContent = txt;
+        badge.classList.add('cropped');
+      }
+      if (topBtn) topBtn.classList.add('region-active');
+      if (topLbl) topLbl.textContent = `${r.width}×${r.height}`;
+      if (clearBtn) clearBtn.classList.toggle('hidden', !state.recordRegion);
+      if (snapRegBtn) snapRegBtn.classList.toggle('hidden', !state.recordRegion);
+    } else {
+      if (badge) {
+        badge.textContent = `Toàn màn hình (${state.screenWidth}×${state.screenHeight})`;
+        badge.classList.remove('cropped');
+      }
+      if (topBtn) topBtn.classList.remove('region-active');
+      if (topLbl) topLbl.textContent = 'Toàn màn hình';
+      if (clearBtn) clearBtn.classList.add('hidden');
+      if (snapRegBtn) snapRegBtn.classList.add('hidden');
+    }
+  }
+
+  function setCanvasTool(tool) {
+    state.canvasTool = tool;
+    const isCrop = tool === 'crop';
+    $('modeInteractBtn').classList.toggle('active', !isCrop);
+    $('modeCropBtn').classList.toggle('crop-active', isCrop);
+    $('liveStage').classList.toggle('crop-mode', isCrop);
+    drawOverlayCanvas();
+  }
+
+  async function saveRecordRegion(region) {
+    try {
+      const res = await api('/api/record/region', {
+        method: 'POST',
+        body: { region },
+      });
+      state.recordRegion = res.region || null;
+      renderRecordingHeader();
+      drawOverlayCanvas();
+      if (state.recordRegion) {
+        toast(`✂️ Đã đặt vùng quay: ${state.recordRegion.width}×${state.recordRegion.height}`);
+      } else {
+        toast('🖥️ Đã chuyển về chế độ quay Toàn màn hình (1920×1080)');
+      }
+    } catch (err) {
+      toast(`Lỗi lưu vùng quay: ${err.message}`);
     }
   }
 
@@ -354,7 +431,8 @@
           </div>
         </div>
         <div class="session-actions">
-          <button class="mini-btn" data-act="view-live-session" data-id="${escapeHtml(liveSes.id)}">🖥️ Xem Live</button>
+          <button class="mini-btn" data-act="view-live-session" data-id="${escapeHtml(liveSes.id)}">🖱️ Click &amp; Login / Live</button>
+          <button class="mini-btn" data-act="crop-live-session" data-id="${escapeHtml(liveSes.id)}">✂️ Chọn vùng Record</button>
           <button class="mini-btn" data-act="reopen-session" data-id="${escapeHtml(liveSes.id)}">${
       isOpen ? '👁️ Chuyển tới Tab' : '🔄 Mở lại Tab'
     }</button>
@@ -634,100 +712,305 @@
     $('mediaModal').classList.add('hidden');
   }
 
-  // ---- Interactive Live Screen Input Mapping ----
-  function mapImgCoords(ev) {
+  // ---- Interactive Live Screen & Crop Region Overlay Canvas ----
+  function getStageImageMetrics() {
+    const stage = $('liveStage');
     const img = $('liveScreenImg');
-    const rect = img.getBoundingClientRect();
-    if (!rect.width || !rect.height) return null;
+    if (!stage || !img) return null;
+    const stageRect = stage.getBoundingClientRect();
+    if (!stageRect.width || !stageRect.height) return null;
+
     const natW = state.liveFrameWidth || img.naturalWidth || 1920;
     const natH = state.liveFrameHeight || img.naturalHeight || 1080;
-
-    // Account for object-fit: contain letterboxing
-    const scale = Math.min(rect.width / natW, rect.height / natH);
+    const scale = Math.min(stageRect.width / natW, stageRect.height / natH);
     const drawnW = natW * scale;
     const drawnH = natH * scale;
-    const offsetX = rect.left + (rect.width - drawnW) / 2;
-    const offsetY = rect.top + (rect.height - drawnH) / 2;
+    const offsetX = (stageRect.width - drawnW) / 2;
+    const offsetY = (stageRect.height - drawnH) / 2;
 
-    const x = Math.max(0, Math.min(natW, (ev.clientX - offsetX) / scale));
-    const y = Math.max(0, Math.min(natH, (ev.clientY - offsetY) / scale));
-    return { x, y };
+    return { stageRect, natW, natH, scale, drawnW, drawnH, offsetX, offsetY };
+  }
+
+  function clientToFrameAndScreen(clientX, clientY) {
+    const m = getStageImageMetrics();
+    if (!m) return null;
+    const stageX = clientX - m.stageRect.left;
+    const stageY = clientY - m.stageRect.top;
+
+    const frameX = Math.max(0, Math.min(m.natW, (stageX - m.offsetX) / m.scale));
+    const frameY = Math.max(0, Math.min(m.natH, (stageY - m.offsetY) / m.scale));
+
+    let screenX = frameX;
+    let screenY = frameY;
+    if (state.liveMode !== 'x11') {
+      const vp = state.viewportBounds || { x: 0, y: 88, width: 1920, height: 992 };
+      screenX = vp.x + frameX * ((vp.width || m.natW) / m.natW);
+      screenY = vp.y + frameY * ((vp.height || m.natH) / m.natH);
+    }
+    screenX = Math.max(0, Math.min(state.screenWidth, Math.round(screenX)));
+    screenY = Math.max(0, Math.min(state.screenHeight, Math.round(screenY)));
+
+    return { stageX, stageY, frameX, frameY, screenX, screenY };
+  }
+
+  function screenRectToStageRect(rect) {
+    const m = getStageImageMetrics();
+    if (!m || !rect) return null;
+    let fx = rect.x;
+    let fy = rect.y;
+    let fw = rect.width;
+    let fh = rect.height;
+
+    if (state.liveMode !== 'x11') {
+      const vp = state.viewportBounds || { x: 0, y: 88, width: 1920, height: 992 };
+      const scaleX = m.natW / (vp.width || m.natW);
+      const scaleY = m.natH / (vp.height || m.natH);
+      fx = (rect.x - vp.x) * scaleX;
+      fy = (rect.y - vp.y) * scaleY;
+      fw = rect.width * scaleX;
+      fh = rect.height * scaleY;
+    }
+
+    return {
+      x: m.offsetX + fx * m.scale,
+      y: m.offsetY + fy * m.scale,
+      w: fw * m.scale,
+      h: fh * m.scale,
+    };
+  }
+
+  function drawOverlayCanvas() {
+    const canvas = $('overlayCanvas');
+    const stage = $('liveStage');
+    if (!canvas || !stage) return;
+    const w = stage.clientWidth;
+    const h = stage.clientHeight;
+    if (!w || !h) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+
+    const ctx = canvas.getContext('2d');
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, w, h);
+
+    const activeRect = state.dragCropRect || state.recordRegion;
+    if (activeRect) {
+      const sr = screenRectToStageRect(activeRect);
+      if (sr && sr.w > 4 && sr.h > 4) {
+        if (state.canvasTool === 'crop' || state.dragCropRect) {
+          // Spotlight dim outside crop region when actively cropping
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.52)';
+          ctx.fillRect(0, 0, w, h);
+          ctx.clearRect(sr.x, sr.y, sr.w, sr.h);
+        }
+
+        ctx.strokeStyle = state.recording?.active ? '#ef4444' : '#f59e0b';
+        ctx.lineWidth = 2;
+        ctx.setLineDash(state.canvasTool === 'crop' ? [] : [7, 5]);
+        ctx.strokeRect(sr.x, sr.y, sr.w, sr.h);
+        ctx.setLineDash([]);
+
+        // Corner handles in crop mode
+        if (state.canvasTool === 'crop') {
+          ctx.fillStyle = '#f59e0b';
+          const hs = 8;
+          for (const [cx, cy] of [
+            [sr.x, sr.y],
+            [sr.x + sr.w, sr.y],
+            [sr.x, sr.y + sr.h],
+            [sr.x + sr.w, sr.y + sr.h],
+          ]) {
+            ctx.fillRect(cx - hs / 2, cy - hs / 2, hs, hs);
+          }
+        }
+
+        // Dimensions label pill
+        const label = `${state.recording?.active ? '● REC ' : '✂ '}${activeRect.width}×${activeRect.height}`;
+        ctx.font = 'bold 12px monospace';
+        const tw = ctx.measureText(label).width + 14;
+        const lx = Math.max(4, Math.min(w - tw - 4, sr.x));
+        const ly = sr.y > 26 ? sr.y - 24 : sr.y + 6;
+        ctx.fillStyle = state.recording?.active ? 'rgba(220, 38, 38, 0.9)' : 'rgba(245, 158, 11, 0.92)';
+        ctx.fillRect(lx, ly, tw, 20);
+        ctx.fillStyle = state.recording?.active ? '#fff' : '#0f172a';
+        ctx.fillText(label, lx + 7, ly + 14);
+      }
+    } else if (state.canvasTool === 'crop') {
+      // Guide hint banner at top of canvas
+      const hint = '✂ Kéo chuột trên màn hình này để khoanh vùng cần Quay Video';
+      ctx.font = '600 13px sans-serif';
+      const tw = ctx.measureText(hint).width + 24;
+      const lx = (w - tw) / 2;
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.92)';
+      ctx.fillRect(lx, 12, tw, 28);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillText(hint, lx + 12, 30);
+    }
+
+    // Visual click feedback ripples
+    const now = Date.now();
+    state.clickRipples = state.clickRipples.filter((r) => now - r.ts < 420);
+    for (const r of state.clickRipples) {
+      const p = (now - r.ts) / 420;
+      ctx.beginPath();
+      ctx.arc(r.stageX, r.stageY, 6 + p * 20, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(59, 130, 246, ${(1 - p).toFixed(2)})`;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+    }
+    if (state.clickRipples.length > 0) {
+      requestAnimationFrame(drawOverlayCanvas);
+    }
+
+    ctx.restore();
   }
 
   function sendLiveInput(action) {
+    const enriched = { mode: state.liveMode, ...action };
     if (state.ws && state.ws.readyState === WebSocket.OPEN) {
-      state.ws.send(JSON.stringify({ type: 'input', action }));
+      state.ws.send(JSON.stringify({ type: 'input', action: enriched }));
+    } else {
+      api('/api/browser/input', { method: 'POST', body: { action: enriched } }).catch(() => {});
     }
   }
 
   function bindLiveScreenEvents() {
     const stage = $('liveStage');
-    const img = $('liveScreenImg');
-    let isDown = false;
+    const canvas = $('overlayCanvas');
+    let isPointerDown = false;
+    let cropStartScreen = null;
 
-    img.addEventListener('mousedown', (ev) => {
+    window.addEventListener('resize', () => drawOverlayCanvas());
+
+    canvas.addEventListener('pointerdown', (ev) => {
       ev.preventDefault();
+      canvas.setPointerCapture?.(ev.pointerId);
       stage.focus();
-      const pt = mapImgCoords(ev);
+      const pt = clientToFrameAndScreen(ev.clientX, ev.clientY);
       if (!pt) return;
-      isDown = true;
+      isPointerDown = true;
+
+      if (state.canvasTool === 'crop') {
+        if (state.recording && state.recording.active) {
+          toast('⚠️ Hãy dừng phiên quay hiện tại trước khi đổi kích thước vùng quay.');
+          isPointerDown = false;
+          return;
+        }
+        cropStartScreen = { x: pt.screenX, y: pt.screenY };
+        state.dragCropRect = { x: pt.screenX, y: pt.screenY, width: 64, height: 64 };
+        renderRegionUi();
+        drawOverlayCanvas();
+        return;
+      }
+
+      // Interactive Click & Login mode
+      state.clickRipples.push({ stageX: pt.stageX, stageY: pt.stageY, ts: Date.now() });
+      drawOverlayCanvas();
+
       const button = ev.button === 2 ? 'right' : ev.button === 1 ? 'middle' : 'left';
+      const targetX = state.liveMode === 'x11' ? pt.screenX : pt.frameX;
+      const targetY = state.liveMode === 'x11' ? pt.screenY : pt.frameY;
       sendLiveInput({
         kind: 'mouse',
         type: 'mousePressed',
-        x: pt.x,
-        y: pt.y,
+        x: targetX,
+        y: targetY,
         button,
         buttons: 1,
         clickCount: ev.detail || 1,
       });
     });
 
-    window.addEventListener('mouseup', (ev) => {
-      if (!isDown) return;
-      isDown = false;
-      const pt = mapImgCoords(ev);
+    let lastMoveTs = 0;
+    canvas.addEventListener('pointermove', (ev) => {
+      const pt = clientToFrameAndScreen(ev.clientX, ev.clientY);
+      if (!pt) return;
+
+      if (state.canvasTool === 'crop') {
+        if (!isPointerDown || !cropStartScreen) return;
+        const x1 = Math.min(cropStartScreen.x, pt.screenX);
+        const y1 = Math.min(cropStartScreen.y, pt.screenY);
+        const x2 = Math.max(cropStartScreen.x, pt.screenX);
+        const y2 = Math.max(cropStartScreen.y, pt.screenY);
+        state.dragCropRect = {
+          x: x1 - (x1 % 2),
+          y: y1 - (y1 % 2),
+          width: Math.max(64, x2 - x1 - ((x2 - x1) % 2)),
+          height: Math.max(64, y2 - y1 - ((y2 - y1) % 2)),
+        };
+        renderRegionUi();
+        drawOverlayCanvas();
+        return;
+      }
+
+      const now = Date.now();
+      if (!isPointerDown && now - lastMoveTs < 65) return;
+      lastMoveTs = now;
+      const targetX = state.liveMode === 'x11' ? pt.screenX : pt.frameX;
+      const targetY = state.liveMode === 'x11' ? pt.screenY : pt.frameY;
+      sendLiveInput({
+        kind: 'mouse',
+        type: 'mouseMoved',
+        x: targetX,
+        y: targetY,
+        buttons: isPointerDown ? 1 : 0,
+      });
+    });
+
+    canvas.addEventListener('pointerup', async (ev) => {
+      if (!isPointerDown) return;
+      isPointerDown = false;
+      const pt = clientToFrameAndScreen(ev.clientX, ev.clientY);
+
+      if (state.canvasTool === 'crop') {
+        const finalRect = state.dragCropRect;
+        state.dragCropRect = null;
+        cropStartScreen = null;
+        if (finalRect && finalRect.width >= 64 && finalRect.height >= 64) {
+          await saveRecordRegion(finalRect);
+          // Automatically switch back to Click/Interact mode so user can interact inside the framed region!
+          setCanvasTool('interact');
+        } else {
+          renderRegionUi();
+          drawOverlayCanvas();
+        }
+        return;
+      }
+
       if (!pt) return;
       const button = ev.button === 2 ? 'right' : ev.button === 1 ? 'middle' : 'left';
+      const targetX = state.liveMode === 'x11' ? pt.screenX : pt.frameX;
+      const targetY = state.liveMode === 'x11' ? pt.screenY : pt.frameY;
       sendLiveInput({
         kind: 'mouse',
         type: 'mouseReleased',
-        x: pt.x,
-        y: pt.y,
+        x: targetX,
+        y: targetY,
         button,
         buttons: 0,
         clickCount: 1,
       });
     });
 
-    let lastMoveTs = 0;
-    img.addEventListener('mousemove', (ev) => {
-      const now = Date.now();
-      if (!isDown && now - lastMoveTs < 65) return;
-      lastMoveTs = now;
-      const pt = mapImgCoords(ev);
-      if (!pt) return;
-      sendLiveInput({
-        kind: 'mouse',
-        type: 'mouseMoved',
-        x: pt.x,
-        y: pt.y,
-        buttons: isDown ? 1 : 0,
-      });
-    });
-
-    img.addEventListener('contextmenu', (ev) => ev.preventDefault());
+    canvas.addEventListener('contextmenu', (ev) => ev.preventDefault());
 
     stage.addEventListener(
       'wheel',
       (ev) => {
         ev.preventDefault();
-        const pt = mapImgCoords(ev) || { x: 960, y: 540 };
+        const pt = clientToFrameAndScreen(ev.clientX, ev.clientY);
+        const targetX = pt ? (state.liveMode === 'x11' ? pt.screenX : pt.frameX) : 960;
+        const targetY = pt ? (state.liveMode === 'x11' ? pt.screenY : pt.frameY) : 540;
         sendLiveInput({
           kind: 'mouse',
           type: 'mouseWheel',
-          x: pt.x,
-          y: pt.y,
+          x: targetX,
+          y: targetY,
           deltaX: ev.deltaX,
           deltaY: ev.deltaY,
         });
@@ -737,9 +1020,18 @@
 
     stage.addEventListener('keydown', (ev) => {
       if (document.activeElement !== stage) return;
-      if (ev.ctrlKey || ev.metaKey) return; // allow browser paste
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'a') {
+        ev.preventDefault();
+        sendLiveInput({ kind: 'key', key: 'Ctrl+A' });
+        return;
+      }
+      if (ev.ctrlKey || ev.metaKey) return; // allow browser native Ctrl+V paste event
       ev.preventDefault();
-      sendLiveInput({ kind: 'key', key: ev.key });
+      if (ev.key === 'Tab' && ev.shiftKey) {
+        sendLiveInput({ kind: 'key', key: 'Shift+Tab' });
+      } else {
+        sendLiveInput({ kind: 'key', key: ev.key });
+      }
     });
 
     stage.addEventListener('paste', (ev) => {
@@ -748,7 +1040,7 @@
       if (text) {
         ev.preventDefault();
         sendLiveInput({ kind: 'text', text });
-        toast('Đã dán văn bản vào Chrome từ xa');
+        toast('📋 Đã dán văn bản vào ô đang chọn trên Chrome');
       }
     });
   }
@@ -773,6 +1065,8 @@
       state.media = data.media || [];
       state.schedules = data.schedules || [];
       state.settings = data.settings || {};
+      state.recordRegion = data.settings?.recordRegion || null;
+      if (data.status?.viewportBounds) state.viewportBounds = data.status.viewportBounds;
       state.tabs = data.status?.tabs || [];
 
       const lanIp = (data.lanIps && data.lanIps.find((ip) => ip.startsWith('192.168.'))) || data.lanIps?.[0] || location.hostname;
@@ -802,6 +1096,115 @@
     });
 
     $('splitViewBtn').addEventListener('click', toggleSplitLive);
+
+    $('topRegionBtn').addEventListener('click', () => {
+      if (state.currentView !== 'live' && !state.splitLive) {
+        if (window.innerWidth > 1024 && state.currentView === 'chat') {
+          toggleSplitLive();
+        } else {
+          switchView('live');
+        }
+      }
+      setCanvasTool('crop');
+      toast('✂️ Kéo chuột trên khung hình Live để khoanh vùng cần Quay Video!');
+    });
+
+    // Canvas Mode Switcher & Crop Presets
+    $('modeInteractBtn').addEventListener('click', () => setCanvasTool('interact'));
+    $('modeCropBtn').addEventListener('click', () => {
+      setCanvasTool('crop');
+      toast('✂️ Kéo chuột trên khung hình bên dưới để chọn vùng cần Record');
+    });
+    $('clearRegionBtn').addEventListener('click', () => saveRecordRegion(null));
+    $('snapRegionBtn').addEventListener('click', async () => {
+      if (!state.recordRegion) return;
+      toast('📸 Đang chụp riêng vùng đã chọn...');
+      await api('/api/capture/screenshot', {
+        method: 'POST',
+        body: { mode: 'region', region: state.recordRegion, postToChat: true },
+      });
+      toast('✅ Đã chụp ảnh vùng chọn!');
+    });
+
+    document.querySelectorAll('[data-preset]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (state.recording && state.recording.active) {
+          toast('⚠️ Hãy dừng phiên quay hiện tại trước khi đổi vùng quay.');
+          return;
+        }
+        const p = btn.dataset.preset;
+        const sw = state.screenWidth || 1920;
+        const sh = state.screenHeight || 1080;
+        let rw = 1280;
+        let rh = 720;
+        if (p === '9:16') {
+          rw = 540;
+          rh = 960;
+        } else if (p === '1:1') {
+          rw = 800;
+          rh = 800;
+        }
+        const rx = Math.floor((sw - rw) / 2);
+        const ry = Math.floor((sh - rh) / 2);
+        await saveRecordRegion({ x: rx, y: ry, width: rw, height: rh });
+      });
+    });
+
+    // Login Assistant & Toggle
+    $('toggleLoginPanelBtn').addEventListener('click', () => {
+      const panel = $('loginControlPanel');
+      panel.classList.toggle('hidden');
+      $('toggleLoginPanelBtn').classList.toggle('active-accent', !panel.classList.contains('hidden'));
+      setTimeout(drawOverlayCanvas, 50);
+    });
+
+    $('togglePassVisBtn').addEventListener('click', () => {
+      const inp = $('loginPassInp');
+      inp.type = inp.type === 'password' ? 'text' : 'password';
+    });
+
+    $('autoFillLoginBtn').addEventListener('click', async () => {
+      const username = $('loginUserInp').value;
+      const password = $('loginPassInp').value;
+      if (!username && !password) {
+        toast('⚠️ Nhập Tài khoản và Mật khẩu vào 2 ô trên trước, sau đó click vào ô User trên màn hình rồi bấm Tự điền!');
+        $('loginUserInp').focus();
+        return;
+      }
+      await api('/api/browser/input', {
+        method: 'POST',
+        body: {
+          action: {
+            kind: 'loginFill',
+            username,
+            password,
+            tabToPassword: Boolean(username && password),
+            submit: true,
+          },
+        },
+      });
+      toast('🔑 Đã tự động điền thông tin & gửi lệnh Đăng nhập!');
+    });
+
+    $('fillUserOnlyBtn').addEventListener('click', async () => {
+      const username = $('loginUserInp').value;
+      if (!username) return toast('Nhập Tài khoản trước khi bấm Điền User');
+      await api('/api/browser/input', {
+        method: 'POST',
+        body: { action: { kind: 'loginFill', username, tabToPassword: false, submit: false } },
+      });
+      toast('👤 Đã điền Tài khoản vào ô đang chọn');
+    });
+
+    $('fillPassOnlyBtn').addEventListener('click', async () => {
+      const password = $('loginPassInp').value;
+      if (!password) return toast('Nhập Mật khẩu trước khi bấm Điền Pass');
+      await api('/api/browser/input', {
+        method: 'POST',
+        body: { action: { kind: 'loginFill', password, tabToPassword: false, submit: false } },
+      });
+      toast('🔒 Đã điền Mật khẩu vào ô đang chọn');
+    });
 
     // Mobile sidebar
     $('openSidebarBtn').addEventListener('click', () => {
@@ -974,14 +1377,18 @@
       else document.exitFullscreen?.();
     });
 
-    // Remote text typing bar
+    // Remote text typing & virtual keys bar
     $('remoteTextForm').addEventListener('submit', (ev) => {
       ev.preventDefault();
       const inp = $('remoteTextInput');
       if (!inp.value) return;
       sendLiveInput({ kind: 'text', text: inp.value });
       inp.value = '';
+      toast('⌨️ Đã gửi văn bản vào ô đang chọn');
     });
+    $('clearFieldBtn').addEventListener('click', () => sendLiveInput({ kind: 'key', key: 'ClearField' }));
+    $('sendTabKeyBtn').addEventListener('click', () => sendLiveInput({ kind: 'key', key: 'Tab' }));
+    $('sendShiftTabBtn').addEventListener('click', () => sendLiveInput({ kind: 'key', key: 'Shift+Tab' }));
     $('sendEnterKeyBtn').addEventListener('click', () => sendLiveInput({ kind: 'key', key: 'Enter' }));
     $('sendEscKeyBtn').addEventListener('click', () => sendLiveInput({ kind: 'key', key: 'Escape' }));
     $('sendBkspKeyBtn').addEventListener('click', () => sendLiveInput({ kind: 'key', key: 'Backspace' }));
@@ -1108,11 +1515,22 @@
         } else if (act === 'view-live-session') {
           ev.stopPropagation();
           await api(`/api/sessions/${encodeURIComponent(id)}/reopen`, { method: 'POST' });
+          setCanvasTool('interact');
           if (window.innerWidth > 1024 && state.currentView === 'chat') {
             if (!state.splitLive) toggleSplitLive();
           } else {
             switchView('live');
           }
+        } else if (act === 'crop-live-session') {
+          ev.stopPropagation();
+          await api(`/api/sessions/${encodeURIComponent(id)}/reopen`, { method: 'POST' });
+          if (window.innerWidth > 1024 && state.currentView === 'chat') {
+            if (!state.splitLive) toggleSplitLive();
+          } else {
+            switchView('live');
+          }
+          setCanvasTool('crop');
+          toast('✂️ Kéo chuột trên khung hình Live để khoanh vùng cần Quay Video!');
         } else if (act === 'close-session') {
           ev.stopPropagation();
           await api(`/api/sessions/${encodeURIComponent(id)}/close`, { method: 'POST' });

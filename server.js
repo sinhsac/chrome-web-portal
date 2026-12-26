@@ -154,6 +154,9 @@ function updateLiveStreamingDemand() {
             data,
             width: browser.width,
             height: browser.height,
+            screenWidth: browser.width,
+            screenHeight: browser.height,
+            viewportBounds: { x: 0, y: 0, width: browser.width, height: browser.height },
           },
         });
         for (const client of wss.clients) {
@@ -185,8 +188,11 @@ browser.on('screencastFrame', (frame) => {
       mode: 'cdp',
       targetId: frame.targetId,
       data: frame.data,
-      width: frame.metadata?.deviceWidth || browser.width,
-      height: frame.metadata?.deviceHeight || browser.height,
+      width: frame.metadata?.deviceWidth || browser.viewportBounds.width || browser.width,
+      height: frame.metadata?.deviceHeight || browser.viewportBounds.height || browser.height,
+      screenWidth: browser.width,
+      screenHeight: browser.height,
+      viewportBounds: browser.viewportBounds,
     },
   });
   for (const client of wss.clients) {
@@ -249,7 +255,7 @@ wss.on('connection', (ws, req) => {
         ws.liveMode = msg.mode === 'x11' ? 'x11' : 'cdp';
         updateLiveStreamingDemand();
       } else if (msg.type === 'input' && msg.action) {
-        await browser.cdp.dispatchInput(msg.action);
+        await browser.dispatchUnifiedInput(msg.action);
       }
     } catch {
       // ignore
@@ -331,10 +337,13 @@ async function handleChatInput(rawInput, options = {}) {
     const durSec = parseDurationToSeconds(arg);
     const status = await mediaService.startRecording({ maxDurationSec: durSec });
     const durLabel = durSec > 0 ? ` (tự động dừng sau **${durSec} giây**)` : ' (chạy ngầm cho tới khi bạn bấm **Dừng** hoặc gõ `/stop`)';
+    const regLabel = status.region
+      ? ` — **Vùng chọn: ${status.region.width}×${status.region.height}** tại (${status.region.x}, ${status.region.y})`
+      : ' — **Toàn màn hình 1920×1080**';
     const reply = store.addMessage({
       role: 'assistant',
       type: 'text',
-      text: `🔴 Đã bắt đầu quay video màn hình Chrome **${status.filename}** ở ${status.fps} FPS${durLabel}. Bạn có thể tắt trình duyệt trên máy này mà tiến trình quay vẫn chạy ngầm bình thường.`,
+      text: `🔴 Đã bắt đầu quay video **${status.filename}** ở ${status.fps} FPS${regLabel}${durLabel}. Bạn có thể tắt trình duyệt trên máy này mà tiến trình quay vẫn chạy ngầm bình thường.`,
     });
     broadcast('chatMessage', reply);
     return reply;
@@ -722,12 +731,30 @@ app.post('/api/capture/screenshot', requireAuth, async (req, res) => {
     const media = await mediaService.captureScreenshot({
       targetId: req.body?.targetId || null,
       mode: req.body?.mode || 'viewport',
+      region: req.body?.region || null,
       postToChat: req.body?.postToChat !== false,
     });
     res.json({ ok: true, media });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
+});
+
+app.post('/api/browser/input', requireAuth, async (req, res) => {
+  try {
+    await browser.dispatchUnifiedInput(req.body?.action);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/record/region', requireAuth, (req, res) => {
+  const normalized = mediaService.normalizeRegion(req.body?.region || null);
+  store.state.settings.recordRegion = normalized;
+  store.saveNow();
+  broadcast('regionUpdated', normalized);
+  res.json({ ok: true, region: normalized });
 });
 
 app.post('/api/capture/pdf', requireAuth, async (req, res) => {
@@ -752,6 +779,7 @@ app.post('/api/record/start', requireAuth, async (req, res) => {
       maxDurationSec: Number(req.body?.maxDurationSec) || 0,
       fps: req.body?.fps,
       withAudio: req.body?.withAudio,
+      region: req.body?.region,
     });
     res.json({ ok: true, status });
   } catch (err) {

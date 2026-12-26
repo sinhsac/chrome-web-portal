@@ -403,6 +403,144 @@ button, input, select {
 .mini-btn.danger {
   color: var(--red);
 }
+.mini-btn.active-accent {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border-color: var(--primary);
+}
+.btn-tonal.region-active {
+  background: rgba(245, 158, 11, 0.16);
+  color: var(--amber);
+  border-color: var(--amber);
+}
+
+/* Canvas Crop & Quick Login Control Bars */
+.canvas-tool-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 5px 10px;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+}
+.tool-seg {
+  display: inline-flex;
+  background: var(--bg-panel);
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  gap: 3px;
+}
+.seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.seg-btn.active {
+  background: var(--primary);
+  color: #fff;
+}
+.seg-btn.crop-active {
+  background: var(--amber);
+  color: #0f172a;
+}
+.crop-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.region-badge {
+  font-size: 11.5px;
+  font-family: monospace;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+.region-badge.cropped {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: var(--amber);
+  color: var(--amber);
+  font-weight: 700;
+}
+
+.login-control-panel {
+  padding: 7px 10px;
+  background: var(--bg-elevated);
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.login-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.login-step-hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.login-row input[type="text"],
+.login-row input[type="password"] {
+  background: var(--bg-panel);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  padding: 5px 9px;
+  font-size: 12.5px;
+  outline: none;
+  min-width: 150px;
+  flex: 1;
+}
+.login-row input:focus {
+  border-color: var(--primary);
+}
+.pass-wrap {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 150px;
+  position: relative;
+}
+.pass-wrap input {
+  width: 100%;
+  padding-right: 28px !important;
+}
+.pass-eye {
+  position: absolute;
+  right: 4px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font-size: 12px;
+  opacity: 0.7;
+}
+.btn-xs-primary {
+  background: var(--primary);
+  color: #fff;
+  border: none;
+  border-radius: 7px;
+  padding: 6px 11px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn-xs-primary:hover {
+  background: var(--primary-hover);
+}
 
 /* Workspace Views & Split Mode */
 .workspace-grid {
@@ -759,6 +897,10 @@ button, input, select {
   position: relative;
   overflow: hidden;
   outline: none;
+  cursor: default;
+  touch-action: none;
+}
+.live-stage.crop-mode {
   cursor: crosshair;
 }
 .live-stage:focus {
@@ -769,6 +911,14 @@ button, input, select {
   max-height: 100%;
   object-fit: contain;
   user-select: none;
+  pointer-events: none;
+}
+.overlay-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 5;
 }
 .live-overlay-hint {
   position: absolute;

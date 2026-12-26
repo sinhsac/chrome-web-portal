@@ -25,6 +25,8 @@ class BrowserManager extends EventEmitter {
     this.xvncProc = null;
     this.wmProc = null;
     this.chromeProc = null;
+    this.x11InputProc = null;
+    this.viewportBounds = { x: 0, y: 88, width: this.width, height: this.height - 88 };
     this.audioReady = false;
     this.shuttingDown = false;
     this._syncTimer = null;
@@ -34,6 +36,7 @@ class BrowserManager extends EventEmitter {
   async init() {
     this.shuttingDown = false;
     await this.ensureDisplay();
+    this._ensureX11InputWorker();
     await this.ensureAudioSink();
     await this.ensureChrome();
 
@@ -115,6 +118,71 @@ class BrowserManager extends EventEmitter {
 
     this._configureX11Screen();
     this._ensureWindowManager();
+    this._ensureX11InputWorker();
+  }
+
+  _ensureX11InputWorker() {
+    if (this.x11InputProc && !this.x11InputProc.killed) return;
+    if (!this._isDisplayAlive()) return;
+    const scriptPath = path.join(__dirname, 'x11InputWorker.py');
+    if (!fs.existsSync(scriptPath)) return;
+    try {
+      const logFd = fs.openSync(path.join(this.logsDir, 'x11-input.log'), 'a');
+      this.x11InputProc = spawn('/usr/bin/python3', ['-u', scriptPath], {
+        env: { ...process.env, DISPLAY: this.display },
+        stdio: ['pipe', logFd, logFd],
+      });
+      fs.closeSync(logFd);
+      this.x11InputProc.on('exit', () => {
+        this.x11InputProc = null;
+        if (!this.shuttingDown) {
+          setTimeout(() => this._ensureX11InputWorker(), 1500);
+        }
+      });
+    } catch (err) {
+      console.warn('[BrowserManager] x11InputWorker spawn warning:', err.message);
+    }
+  }
+
+  async refreshViewportBounds() {
+    try {
+      const active = await this.cdp.getActivePage();
+      if (!active) return this.viewportBounds;
+      const bounds = await this.cdp.withPageConnection(active.id, async (conn) => {
+        const res = await conn.send(
+          'Runtime.evaluate',
+          {
+            expression: `({
+              x: Math.max(0, Number(window.screenX) || 0),
+              y: Math.max(0, (Number(window.screenY) || 0) + Math.max(0, (Number(window.outerHeight) || 0) - (Number(window.innerHeight) || 0))),
+              width: Number(window.innerWidth) || ${this.width},
+              height: Number(window.innerHeight) || (${this.height} - 88)
+            })`,
+            returnByValue: true,
+          },
+          2000
+        );
+        return res?.result?.value || null;
+      });
+      if (bounds && bounds.width > 100 && bounds.height > 100) {
+        this.viewportBounds = bounds;
+      }
+    } catch {
+      // keep cached bounds
+    }
+    return this.viewportBounds;
+  }
+
+  async dispatchUnifiedInput(action) {
+    if (!action) return;
+    if (action.mode === 'x11' && (action.kind === 'mouse' || action.kind === 'key')) {
+      this._ensureX11InputWorker();
+      if (this.x11InputProc && this.x11InputProc.stdin && !this.x11InputProc.stdin.destroyed) {
+        this.x11InputProc.stdin.write(`${JSON.stringify(action)}\n`);
+        return;
+      }
+    }
+    await this.cdp.dispatchInput(action);
   }
 
   _configureX11Screen() {
@@ -400,21 +468,26 @@ class BrowserManager extends EventEmitter {
     if (!(await this.cdp.isReady())) return [];
     const tabs = await this.cdp.listPages();
     this.store.syncOpenTabs(tabs);
+    this.refreshViewportBounds().catch(() => {});
     this.emit('tabsUpdated', tabs);
     return tabs;
   }
 
-  captureX11JpegBuffer(quality = 4) {
+  captureX11JpegBuffer(quality = 4, region = null) {
     return new Promise((resolve, reject) => {
+      const rx = region ? region.x : 0;
+      const ry = region ? region.y : 0;
+      const rw = region ? region.width : this.width;
+      const rh = region ? region.height : this.height;
       const args = [
         '-loglevel',
         'error',
         '-f',
         'x11grab',
         '-video_size',
-        `${this.width}x${this.height}`,
+        `${rw}x${rh}`,
         '-i',
-        `${this.display}.0`,
+        `${this.display}.0+${rx},${ry}`,
         '-frames:v',
         '1',
         '-f',
@@ -447,6 +520,7 @@ class BrowserManager extends EventEmitter {
       audioSink: this.audioSinkName,
       profileDir: this.profileDir,
       openTabsCount: tabs.length,
+      viewportBounds: this.viewportBounds,
       activeTab,
       tabs,
     };
@@ -456,6 +530,11 @@ class BrowserManager extends EventEmitter {
     this.shuttingDown = true;
     if (this._syncTimer) clearInterval(this._syncTimer);
     await this.cdp.stopScreencast();
+    if (this.x11InputProc) {
+      try {
+        this.x11InputProc.kill('SIGTERM');
+      } catch {}
+    }
     if (this.chromeProc) {
       try {
         this.chromeProc.kill('SIGTERM');

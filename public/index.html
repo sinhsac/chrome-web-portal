@@ -90,8 +90,13 @@
 
         <div class="topbar-right">
           <!-- Split Screen Toggle (Chat + Live side by side on Desktop) -->
-          <button id="splitViewBtn" class="btn btn-ghost hide-mobile" title="Chia đôi màn hình: Vừa Chat vừa xem Chrome Live">
-            ◫ Split Live
+          <button id="splitViewBtn" class="btn btn-ghost hide-mobile" title="Chia đôi màn hình: Vừa Chat vừa Click/Login & Chọn vùng quay">
+            ◫ Live &amp; Login
+          </button>
+
+          <!-- Crop Region Selector Shortcut -->
+          <button id="topRegionBtn" class="btn btn-tonal" title="Chọn vùng màn hình cần quay video (Crop Region)">
+            ✂️ <span id="topRegionLabel" class="hide-sm">Toàn màn hình</span>
           </button>
 
           <!-- Instant Screenshot -->
@@ -179,38 +184,81 @@
               <button id="navScrollUpBtn" class="icon-btn-sm" title="Cuộn lên">▲</button>
               <button id="navScrollDownBtn" class="icon-btn-sm" title="Cuộn xuống">▼</button>
 
-              <select id="liveModeSelect" class="mini-select" title="Chế độ hiển thị Live">
-                <option value="cdp">⚡ Tương tác Tab (Mượt)</option>
-                <option value="x11">🖥️ Toàn màn hình X11</option>
+              <select id="liveModeSelect" class="mini-select" title="Chế độ hiển thị & Click">
+                <option value="cdp">⚡ Tab Tương tác (Mượt)</option>
+                <option value="x11">🖥️ Toàn cửa sổ Chrome (X11)</option>
               </select>
 
+              <button id="toggleLoginPanelBtn" class="mini-btn active-accent" title="Ẩn/Hiện bảng hỗ trợ Đăng nhập & Bàn phím">🔑 Login &amp; Phím</button>
               <button id="liveFullSnapBtn" class="mini-btn" title="Chụp toàn trang cuộn dài">📜 Full</button>
               <button id="liveFullscreenBtn" class="icon-btn-sm" title="Phóng toàn màn hình">⛶</button>
             </div>
 
-            <!-- Mobile / Quick Text Type & Paste Bar -->
-            <div class="remote-type-bar">
+            <!-- Canvas Mode Switcher: Remote Click vs Draw Record Crop Region -->
+            <div class="canvas-tool-bar">
+              <div class="tool-seg">
+                <button type="button" id="modeInteractBtn" class="seg-btn active" title="Click chuột, cuộn trang và gõ phím trực tiếp trên màn hình Chrome">
+                  🖱️ Điều khiển Click / Gõ phím
+                </button>
+                <button type="button" id="modeCropBtn" class="seg-btn" title="Kéo chuột trên Canvas để khoanh vùng cần Quay Video / Chụp ảnh">
+                  ✂️ Khoanh vùng Record
+                </button>
+              </div>
+
+              <div class="crop-controls">
+                <span id="regionDimensionsBadge" class="region-badge">Toàn màn hình (1920×1080)</span>
+                <button type="button" class="mini-btn" data-preset="16:9" title="Khung 16:9 giữa màn hình (1280×720)">16:9</button>
+                <button type="button" class="mini-btn" data-preset="9:16" title="Khung dọc Shorts/TikTok (540×960)">9:16</button>
+                <button type="button" class="mini-btn" data-preset="1:1" title="Khung vuông (800×800)">1:1</button>
+                <button type="button" id="snapRegionBtn" class="mini-btn hidden" title="Chụp ảnh riêng vùng đã chọn">📸 Chụp vùng</button>
+                <button type="button" id="clearRegionBtn" class="mini-btn danger hidden" title="Huỷ vùng chọn, quay lại toàn màn hình">✕ Bỏ vùng</button>
+              </div>
+            </div>
+
+            <!-- Dedicated Remote Click & Quick Login Assistant Panel -->
+            <div id="loginControlPanel" class="login-control-panel">
+              <div class="login-row">
+                <span class="login-step-hint" title="Bước 1: Click chuột vào ô Tài khoản trên màn hình bên dưới. Bước 2: Nhập User/Pass và bấm Tự điền">
+                  🔑 <b>Login nhanh:</b> <small class="hide-sm">(Click ô User bên dưới → bấm Tự điền)</small>
+                </span>
+                <input type="text" id="loginUserInp" placeholder="👤 Tài khoản / Email / SĐT..." autocomplete="off" />
+                <div class="pass-wrap">
+                  <input type="password" id="loginPassInp" placeholder="🔒 Mật khẩu..." autocomplete="new-password" />
+                  <button type="button" id="togglePassVisBtn" class="pass-eye" title="Hiện/Ẩn mật khẩu">👁</button>
+                </div>
+                <button type="button" id="autoFillLoginBtn" class="btn-xs-primary" title="Tự động xoá ô cũ → Điền User → Nhấn Tab → Điền Pass → Nhấn Enter">
+                  ⚡ Tự điền &amp; Login
+                </button>
+                <button type="button" id="fillUserOnlyBtn" class="mini-btn" title="Chỉ điền Tài khoản vào ô đang chọn">Điền User</button>
+                <button type="button" id="fillPassOnlyBtn" class="mini-btn" title="Chỉ điền Mật khẩu vào ô đang chọn">Điền Pass</button>
+              </div>
+
+              <!-- Virtual Keyboard & Text / OTP Input Bar -->
               <form id="remoteTextForm" class="remote-text-form">
                 <input
                   type="text"
                   id="remoteTextInput"
-                  placeholder="⌨️ Gõ tiếng Việt / Dán mật khẩu rồi nhấn Gửi để nhập vào ô đang chọn trên Chrome..."
+                  placeholder="⌨️ Nhập văn bản / Mã OTP / Tiếng Việt vào ô đang click..."
                   autocomplete="off"
                 />
-                <button type="submit" class="mini-btn">Nhập chữ</button>
+                <button type="submit" class="mini-btn">Gửi chữ</button>
+                <button type="button" id="clearFieldBtn" class="mini-btn" title="Chọn hết & Xoá sạch ô input đang chọn (Ctrl+A + Backspace)">🧹 Xoá ô</button>
+                <button type="button" id="sendTabKeyBtn" class="mini-btn" title="Chuyển sang ô tiếp theo (Tab)">Tab ⇥</button>
+                <button type="button" id="sendShiftTabBtn" class="mini-btn hide-sm" title="Lùi về ô trước (Shift+Tab)">⇤ Shift+Tab</button>
                 <button type="button" id="sendEnterKeyBtn" class="mini-btn" title="Nhấn phím Enter">Enter ↵</button>
-                <button type="button" id="sendEscKeyBtn" class="mini-btn" title="Nhấn phím Esc">Esc</button>
                 <button type="button" id="sendBkspKeyBtn" class="mini-btn" title="Nhấn Backspace">⌫</button>
+                <button type="button" id="sendEscKeyBtn" class="mini-btn" title="Nhấn phím Esc (Đóng popup)">Esc</button>
               </form>
             </div>
           </div>
 
-          <!-- Interactive Live Viewport -->
+          <!-- Interactive Live Viewport + Selection Overlay Canvas -->
           <div id="liveStage" class="live-stage" tabindex="0">
             <img id="liveScreenImg" class="live-screen-img" alt="Chrome Live Stream" draggable="false" />
+            <canvas id="overlayCanvas" class="overlay-canvas"></canvas>
             <div id="liveEmptyHint" class="live-overlay-hint">
               Đang kết nối luồng hình ảnh trực tiếp từ Chrome (:99)...<br />
-              <small>Click chuột, cuộn lăn chuột hoặc gõ phím trực tiếp trên khung hình này</small>
+              <small>Click chuột vào ô đăng nhập để gõ tài khoản, hoặc chuyển sang <b>✂️ Khoanh vùng Record</b> để chọn vùng quay video</small>
             </div>
           </div>
         </section>

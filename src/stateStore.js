@@ -49,6 +49,7 @@ class StateStore {
         autoSnapOnOpen: true,
         defaultFps: 24,
         recordAudio: true,
+        recordRegion: null, // null = full 1920x1080, or { x, y, width, height } in X11 screen pixels
         liveViewMode: 'cdp', // 'cdp' (interactive fast tab) | 'x11' (full desktop/browser window)
         retentionMaxGB: 0,
         retentionMaxDays: 0,
