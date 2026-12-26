@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=20261227-r2" />
+  <link rel="stylesheet" href="/styles.css?v=20261227-r3" />
 </head>
 <body>
   <!-- Optional PIN Auth Overlay -->
@@ -256,7 +256,6 @@
                 <option value="x11">🖥️ Stream X11</option>
               </select>
 
-              <button id="toggleLoginPanelBtn" class="mini-btn active-accent" title="Ẩn/Hiện bảng hỗ trợ Đăng nhập & Bàn phím">🔑 Login</button>
               <button id="liveFullSnapBtn" class="mini-btn hide-xs" title="Chụp toàn trang cuộn dài">📜 Full</button>
               <button id="liveFullscreenBtn" class="icon-btn-sm hide-xs" title="Phóng toàn màn hình">⛶</button>
             </div>
@@ -284,48 +283,6 @@
                 <button type="button" id="clearRegionBtn" class="mini-btn danger hidden" title="Huỷ vùng chọn, quay lại toàn màn hình">✕ Bỏ vùng</button>
               </div>
             </div>
-
-            <!-- Dedicated Remote Click & Quick Login Assistant Panel -->
-            <div id="loginControlPanel" class="login-control-panel">
-              <div class="login-row">
-                <span class="login-step-hint" title="Chạm vào ô Tài khoản trên màn hình bên dưới → Nhập User/Pass và bấm Tự điền">
-                  🔑 <b>Login:</b>
-                </span>
-                <input
-                  type="text"
-                  id="loginUserInp"
-                  placeholder="👤 Tài khoản / Email..."
-                  autocomplete="off"
-                  autocapitalize="off"
-                />
-                <div class="pass-wrap">
-                  <input type="password" id="loginPassInp" placeholder="🔒 Mật khẩu..." autocomplete="new-password" />
-                  <button type="button" id="togglePassVisBtn" class="pass-eye" title="Hiện/Ẩn mật khẩu">👁</button>
-                </div>
-                <button type="button" id="autoFillLoginBtn" class="btn-xs-primary" title="Tự động xoá ô cũ → Điền User → Tab → Điền Pass → Enter">
-                  ⚡ Tự điền &amp; Login
-                </button>
-                <button type="button" id="fillUserOnlyBtn" class="mini-btn" title="Chỉ điền Tài khoản vào ô đang chọn">+User</button>
-                <button type="button" id="fillPassOnlyBtn" class="mini-btn" title="Chỉ điền Mật khẩu vào ô đang chọn">+Pass</button>
-              </div>
-
-              <!-- Virtual Keyboard & Text / OTP Input Bar -->
-              <form id="remoteTextForm" class="remote-text-form">
-                <input
-                  type="text"
-                  id="remoteTextInput"
-                  placeholder="⌨️ Nhập chữ / OTP / Tiếng Việt..."
-                  autocomplete="off"
-                />
-                <button type="submit" class="mini-btn">Gửi</button>
-                <button type="button" id="clearFieldBtn" class="mini-btn" title="Xoá sạch ô input đang chọn">🧹 Xoá</button>
-                <button type="button" id="sendTabKeyBtn" class="mini-btn" title="Chuyển sang ô tiếp theo (Tab)">Tab ⇥</button>
-                <button type="button" id="sendShiftTabBtn" class="mini-btn hide-sm" title="Lùi về ô trước (Shift+Tab)">⇤</button>
-                <button type="button" id="sendEnterKeyBtn" class="mini-btn" title="Nhấn phím Enter">Enter ↵</button>
-                <button type="button" id="sendBkspKeyBtn" class="mini-btn" title="Nhấn Backspace">⌫</button>
-                <button type="button" id="sendEscKeyBtn" class="mini-btn" title="Nhấn phím Esc">Esc</button>
-              </form>
-            </div>
           </div>
 
           <!-- Interactive Live Viewport + Selection Overlay Canvas -->
@@ -334,7 +291,7 @@
             <canvas id="overlayCanvas" class="overlay-canvas"></canvas>
             <div id="liveEmptyHint" class="live-overlay-hint">
               Đang kết nối luồng hình ảnh trực tiếp từ Chrome (:99)...<br />
-              <small>Chụm 2 ngón tay (hoặc bấm <b>🔍 +</b>) để Zoom kiểu Remote Desktop, chạm để Click hoặc kéo 8 cạnh khung <b>✂️ Vùng ROI</b></small>
+              <small>Chạm vào ô tài khoản trên màn hình rồi nhập thông tin ở thanh gửi bên dưới như Remote Desktop</small>
             </div>
 
             <!-- Floating Remote Desktop Zoom & Rover Snapshot Refresh HUD -->
@@ -359,6 +316,68 @@
               <button type="button" id="mobScrollUpBtn" class="float-scroll-btn" title="Cuộn trang lên">▲</button>
               <button type="button" id="mobScrollDownBtn" class="float-scroll-btn" title="Cuộn trang xuống">▼</button>
             </div>
+          </div>
+
+          <!-- Always-Visible Remote Desktop Input & Login Dock (Pinned at Bottom Thumb Zone!) -->
+          <div id="rdpInputDock" class="rdp-input-dock">
+            <!-- Optional Expandable 2-Field User+Pass Quick Macro Drawer -->
+            <div id="loginControlPanel" class="login-macro-drawer hidden">
+              <div class="login-row">
+                <input
+                  type="text"
+                  id="loginUserInp"
+                  placeholder="👤 Tài khoản / Email..."
+                  autocomplete="off"
+                  autocapitalize="off"
+                />
+                <div class="pass-wrap">
+                  <input type="password" id="loginPassInp" placeholder="🔒 Mật khẩu..." autocomplete="new-password" />
+                  <button type="button" id="togglePassVisBtn" class="pass-eye" title="Hiện/Ẩn mật khẩu">👁</button>
+                </div>
+                <button type="button" id="autoFillLoginBtn" class="btn-xs-primary" title="Tự động xoá ô cũ → Điền User → Tab → Điền Pass → Enter">
+                  ⚡ Tự điền User+Pass
+                </button>
+                <button type="button" id="fillUserOnlyBtn" class="mini-btn" title="Chỉ điền Tài khoản">+User</button>
+                <button type="button" id="fillPassOnlyBtn" class="mini-btn" title="Chỉ điền Mật khẩu">+Pass</button>
+              </div>
+            </div>
+
+            <!-- Virtual Keys & Focused Input Status Strip -->
+            <div class="rdp-keys-strip">
+              <span id="liveFocusBadge" class="rdp-focus-pill" title="Chạm vào ô nhập trên màn hình Chrome để kích hoạt con trỏ">
+                ⚪ Chạm ô nhập trên màn hình
+              </span>
+              <button type="button" id="clearFieldBtn" class="mini-btn" title="Xoá sạch ô đang chọn (Ctrl+A + Backspace)">🧹 Xoá ô</button>
+              <button type="button" id="sendTabKeyBtn" class="mini-btn" title="Chuyển sang ô tiếp theo (Tab)">Tab ⇥</button>
+              <button type="button" id="sendShiftTabBtn" class="mini-btn" title="Lùi về ô trước (Shift+Tab)">⇤ Lùi</button>
+              <button type="button" id="sendBkspKeyBtn" class="mini-btn" title="Xoá 1 ký tự (Backspace)">⌫</button>
+              <button type="button" id="sendEnterKeyBtn" class="mini-btn" title="Nhấn phím Enter">Enter ↵</button>
+              <button type="button" id="sendEscKeyBtn" class="mini-btn" title="Nhấn phím Esc (Đóng popup)">Esc</button>
+              <button type="button" id="toggleLoginPanelBtn" class="mini-btn" title="Mở khay điền nhanh cả cặp Tài khoản + Mật khẩu">🔑 Cặp User/Pass</button>
+            </div>
+
+            <!-- Primary Remote Desktop Text Sender Row (Always Visible!) -->
+            <form id="remoteTextForm" class="rdp-send-form">
+              <div class="rdp-input-wrap">
+                <input
+                  type="text"
+                  id="remoteTextInput"
+                  placeholder="⌨️ Nhập User / Mật khẩu / OTP gửi sang ô đang chọn..."
+                  autocomplete="off"
+                  autocapitalize="off"
+                  autocorrect="off"
+                  spellcheck="false"
+                />
+                <button type="button" id="toggleRemoteMaskBtn" class="rdp-mask-btn" title="Bật/Tắt che dấu *** khi nhập mật khẩu">👁</button>
+              </div>
+              <button type="submit" class="btn btn-primary rdp-send-btn" title="Gửi nội dung sang ô đang chọn trên Chrome">Gửi</button>
+              <button type="button" id="sendTextAndTabBtn" class="btn btn-tonal rdp-combo-btn" title="Gửi nội dung xong tự nhấn Tab nhảy sang ô Mật khẩu tiếp theo">
+                +Tab ⇥
+              </button>
+              <button type="button" id="sendTextAndEnterBtn" class="btn btn-tonal rdp-combo-btn" title="Gửi nội dung xong tự nhấn Enter để Đăng nhập / Tìm kiếm">
+                +Enter ↵
+              </button>
+            </form>
           </div>
         </section>
 
@@ -598,6 +617,6 @@
   </div>
 
   <div id="toastContainer" class="toast-container"></div>
-  <script src="/app.js?v=20261227-r2"></script>
+  <script src="/app.js?v=20261227-r3"></script>
 </body>
 </html>

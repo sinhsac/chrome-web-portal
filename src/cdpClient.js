@@ -183,6 +183,93 @@ class CDPClient extends EventEmitter {
     return pages.find((p) => p.id === this.activeTargetId) || pages[0];
   }
 
+  async getFocusedPage() {
+    const pages = await this.listPages();
+    if (pages.length === 0) return null;
+    if (pages.length === 1) return pages[0];
+    // Check if an OAuth popup or secondary tab currently holds DOM focus on X11
+    for (const p of pages) {
+      if (!p.webSocketDebuggerUrl) continue;
+      const conn = new TabCDPConnection(p.webSocketDebuggerUrl, p.id);
+      try {
+        await conn.connect(1200);
+        const res = await conn.send(
+          'Runtime.evaluate',
+          {
+            expression: `Boolean(document.hasFocus() || (document.activeElement && ['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName)))`,
+            returnByValue: true,
+          },
+          1200
+        );
+        if (res?.result?.value === true) {
+          return p;
+        }
+      } catch {
+        // ignore
+      } finally {
+        conn.close();
+      }
+    }
+    return pages.find((p) => p.id === this.activeTargetId) || pages[0];
+  }
+
+  async inspectActiveElement() {
+    const page = await this.getFocusedPage();
+    if (!page || !page.webSocketDebuggerUrl) return { editable: false };
+    const conn = new TabCDPConnection(page.webSocketDebuggerUrl, page.id);
+    try {
+      await conn.connect(1500);
+      const res = await conn.send(
+        'Runtime.evaluate',
+        {
+          expression: `(() => {
+            let el = document.activeElement;
+            while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+              el = el.shadowRoot.activeElement;
+            }
+            if (el && el.tagName === 'IFRAME') {
+              try {
+                if (el.contentDocument && el.contentDocument.activeElement) {
+                  el = el.contentDocument.activeElement;
+                }
+              } catch {}
+            }
+            if (!el) return { editable: false };
+            const tag = (el.tagName || '').toLowerCase();
+            const type = (el.getAttribute?.('type') || el.type || '').toLowerCase();
+            const editable =
+              tag === 'input' ||
+              tag === 'textarea' ||
+              Boolean(el.isContentEditable) ||
+              el.getAttribute?.('role') === 'textbox';
+            if (!editable) return { editable: false, tag };
+            const label =
+              el.getAttribute?.('placeholder') ||
+              el.getAttribute?.('aria-label') ||
+              el.getAttribute?.('name') ||
+              el.id ||
+              type ||
+              tag;
+            return {
+              editable: true,
+              tag,
+              inputType: type || 'text',
+              isPassword: type === 'password',
+              label: String(label || 'Ô nhập liệu').slice(0, 42),
+            };
+          })()`,
+          returnByValue: true,
+        },
+        1500
+      );
+      return res?.result?.value || { editable: false };
+    } catch {
+      return { editable: false };
+    } finally {
+      conn.close();
+    }
+  }
+
   async withPageConnection(targetId, fn) {
     const pages = await this.listPages();
     const page = targetId ? pages.find((p) => p.id === targetId) : pages.find((p) => p.active) || pages[0];
@@ -446,10 +533,14 @@ class CDPClient extends EventEmitter {
   async dispatchInput(action) {
     let conn = this.screencastConn;
     let tempConn = false;
-    if (!conn || !conn.connected) {
-      const active = await this.getActivePage();
-      if (!active) return;
-      conn = new TabCDPConnection(active.webSocketDebuggerUrl, active.id);
+    // For text/key/loginFill when screencast is off (e.g. Rover mode or OAuth popup), bind to focused page!
+    if (!conn || !conn.connected || action.kind === 'text' || action.kind === 'loginFill') {
+      const targetPage =
+        action.kind === 'text' || action.kind === 'loginFill' || action.kind === 'key'
+          ? await this.getFocusedPage()
+          : await this.getActivePage();
+      if (!targetPage) return;
+      conn = new TabCDPConnection(targetPage.webSocketDebuggerUrl, targetPage.id);
       await conn.connect();
       tempConn = true;
     }
@@ -468,8 +559,16 @@ class CDPClient extends EventEmitter {
           modifiers: action.modifiers || 0,
         });
       } else if (action.kind === 'text') {
-        if (action.text) {
+        if (action.clearFirst) {
+          await this.dispatchInput({ kind: 'key', key: 'ClearField' });
+          await new Promise((r) => setTimeout(r, 60));
+        }
+        if (action.text !== undefined && action.text !== '') {
           await conn.send('Input.insertText', { text: String(action.text) });
+        }
+        if (action.afterKey) {
+          await new Promise((r) => setTimeout(r, 90));
+          await this.dispatchInput({ kind: 'key', key: action.afterKey });
         }
       } else if (action.kind === 'key') {
         if (action.key === 'ClearField' || action.key === 'Ctrl+A') {

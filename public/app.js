@@ -74,16 +74,6 @@
     window.addEventListener('resize', syncHeight);
     window.addEventListener('orientationchange', () => setTimeout(syncHeight, 180));
     syncHeight();
-
-    // Auto-collapse Login Drawer by default on narrow phone screens so Live Chrome Canvas gets max height
-    if (window.innerWidth <= 768) {
-      const panel = document.getElementById('loginControlPanel');
-      const btn = document.getElementById('toggleLoginPanelBtn');
-      if (panel && btn) {
-        panel.classList.add('hidden');
-        btn.classList.remove('active-accent');
-      }
-    }
   }
 
   function scrollChatToBottom() {
@@ -229,6 +219,10 @@
           renderMissionStatus(msg.payload || { active: false });
           return;
         }
+        if (msg.type === 'focusedElement') {
+          renderFocusedFieldBadge(msg.payload);
+          return;
+        }
         if (msg.type === 'liveFrame') {
           const p = msg.payload;
           state.liveFrameWidth = p.width || 1920;
@@ -339,6 +333,32 @@
   }
 
   // ---- Renderers ----
+  function renderFocusedFieldBadge(info) {
+    const badge = $('liveFocusBadge');
+    const inp = $('remoteTextInput');
+    const maskBtn = $('toggleRemoteMaskBtn');
+    if (!badge) return;
+
+    if (info && info.editable) {
+      badge.classList.toggle('focused', !info.isPassword);
+      badge.classList.toggle('password', Boolean(info.isPassword));
+      if (info.isPassword) {
+        badge.textContent = `🔒 Ô mật khẩu: ${info.label}`;
+        if (inp) inp.type = 'password';
+        maskBtn?.classList.add('masked');
+      } else {
+        badge.textContent = `🟢 Đang chọn: ${info.label}`;
+        if (inp && !maskBtn?.dataset.manualMask) {
+          inp.type = 'text';
+          maskBtn?.classList.remove('masked');
+        }
+      }
+    } else {
+      badge.classList.remove('focused', 'password');
+      badge.textContent = '⚪ Chạm ô nhập trên màn hình';
+    }
+  }
+
   function renderTelemetry(t) {
     if (!t) return;
     state.telemetry = t;
@@ -2227,15 +2247,62 @@
       else document.exitFullscreen?.();
     });
 
-    // Remote text typing & virtual keys bar
+    // Remote Desktop Bottom Input Dock: Send, Send+Tab, Send+Enter, Mask Toggle & Virtual Keys
+    async function dispatchRemoteText(afterKey = null) {
+      const inp = $('remoteTextInput');
+      if (!inp) return;
+      const val = inp.value;
+      if (!val && afterKey) {
+        sendLiveInput({ kind: 'key', key: afterKey });
+        return;
+      }
+      if (!val) {
+        inp.focus();
+        return toast('Nhập thông tin cần gửi vào ô trước!');
+      }
+      inp.value = '';
+      await api('/api/browser/input', {
+        method: 'POST',
+        body: {
+          action: {
+            kind: 'text',
+            text: val,
+            afterKey,
+          },
+        },
+      });
+      if (afterKey === 'Tab') {
+        toast('⌨️ Đã gửi & nhấn Tab chuyển sang ô tiếp theo!');
+        inp.focus();
+      } else if (afterKey === 'Enter') {
+        toast('🚀 Đã gửi & nhấn Enter đăng nhập!');
+      } else {
+        toast('⌨️ Đã gửi thông tin sang ô đang chọn trên Chrome!');
+      }
+    }
+
     $('remoteTextForm').addEventListener('submit', (ev) => {
       ev.preventDefault();
-      const inp = $('remoteTextInput');
-      if (!inp.value) return;
-      sendLiveInput({ kind: 'text', text: inp.value });
-      inp.value = '';
-      toast('⌨️ Đã gửi văn bản vào ô đang chọn');
+      dispatchRemoteText(null).catch((err) => toast(err.message));
     });
+    $('sendTextAndTabBtn')?.addEventListener('click', () => {
+      dispatchRemoteText('Tab').catch((err) => toast(err.message));
+    });
+    $('sendTextAndEnterBtn')?.addEventListener('click', () => {
+      dispatchRemoteText('Enter').catch((err) => toast(err.message));
+    });
+    $('toggleRemoteMaskBtn')?.addEventListener('click', () => {
+      const inp = $('remoteTextInput');
+      const btn = $('toggleRemoteMaskBtn');
+      if (!inp || !btn) return;
+      const toPass = inp.type === 'text';
+      inp.type = toPass ? 'password' : 'text';
+      if (toPass) btn.dataset.manualMask = '1';
+      else delete btn.dataset.manualMask;
+      btn.classList.toggle('masked', toPass);
+      inp.focus();
+    });
+
     $('clearFieldBtn').addEventListener('click', () => sendLiveInput({ kind: 'key', key: 'ClearField' }));
     $('sendTabKeyBtn').addEventListener('click', () => sendLiveInput({ kind: 'key', key: 'Tab' }));
     $('sendShiftTabBtn').addEventListener('click', () => sendLiveInput({ kind: 'key', key: 'Shift+Tab' }));

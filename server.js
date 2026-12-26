@@ -203,8 +203,14 @@ async function pushRoverSnapshot(targetClient = null) {
 }
 
 function schedulePostActionRoverSnaps() {
-  setTimeout(() => pushRoverSnapshot().catch(() => {}), 300);
-  setTimeout(() => pushRoverSnapshot().catch(() => {}), 1150);
+  setTimeout(() => pushRoverSnapshot().catch(() => {}), 280);
+  setTimeout(() => pushRoverSnapshot().catch(() => {}), 1100);
+  setTimeout(async () => {
+    try {
+      const info = await browser.cdp.inspectActiveElement();
+      broadcast('focusedElement', info);
+    } catch {}
+  }, 220);
 }
 
 function updateLiveStreamingDemand() {

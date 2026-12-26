@@ -277,6 +277,20 @@ class BrowserManager extends EventEmitter {
 
     try {
       await this.ensureDisplay();
+      // Ensure any lingering previous Chrome instance using this profile has fully flushed & released port 9229
+      for (let i = 0; i < 15; i++) {
+        try {
+          execFileSync('pgrep', ['-f', `--user-data-dir=${this.profileDir}`], { stdio: 'ignore' });
+          if (i === 5) {
+            try {
+              execFileSync('pkill', ['-TERM', '-f', `--user-data-dir=${this.profileDir}`], { stdio: 'ignore' });
+            } catch {}
+          }
+          await new Promise((r) => setTimeout(r, 250));
+        } catch {
+          break; // no lingering process
+        }
+      }
       this._cleanChromeProfileBeforeLaunch();
 
       const logFd = fs.openSync(path.join(this.logsDir, 'chrome.log'), 'a');
@@ -587,9 +601,17 @@ class BrowserManager extends EventEmitter {
       } catch {}
     }
     if (this.chromeProc) {
+      const p = this.chromeProc;
       try {
-        this.chromeProc.kill('SIGTERM');
+        p.kill('SIGTERM');
       } catch {}
+      await new Promise((resolve) => {
+        const t = setTimeout(resolve, 3000);
+        p.once('exit', () => {
+          clearTimeout(t);
+          resolve();
+        });
+      });
     }
     if (this.wmProc) {
       try {
