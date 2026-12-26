@@ -29,13 +29,14 @@ All browser tabs, recordings, and scheduled capture jobs run **100% detached in 
 - **Full Tab & Session Lifecycle**: Every visited URL is tracked with live `Open` / `Closed` state badges. Switch to an open tab, close a tab, bookmark it, or **reopen any previously closed session** with a single click — just like a desktop browser.
 - **Slash Commands & Quick Chips**: Trigger `/snap`, `/fullsnap`, `/x11snap`, `/pdf`, `/rec 15m`, `/stop`, `/every 30s`, `/reopen`, `/tabs`, `/close`, `/reload`, or `/scroll` directly from chat.
 
-### 2. Real-Time Interactive Live Screen, Remote Login Assistant & Split View
+### 2. Real-Time Interactive Live Screen, Remote Desktop Pinch-Zoom & Smart Login Assistant
+- **Remote Desktop Multi-Touch Zoom & Pan (`100%–500%`)**: Pinch with 2 fingers (or use the floating `🔍 − / 100% / +` HUD or `Ctrl + Wheel`) to zoom and pan the `1920x1080` remote viewport up to `5x` **without zooming the webpage layout itself** — complete with 1-thumb viewport panning when zoomed and a live **Mini-Map Radar** in the corner.
 - **Click, Scroll, Type & Paste Remotely (CDP + Native X11 `libXtst`)**: Stream the active Chrome tab over WebSocket (`CDP Screencast`) or switch to `X11 Full-Window` mode to click native Chrome tabs, extensions, OAuth popups, and "Save Password" dialogs with visual click-ripple feedback.
 - **1-Click Smart Login Assistant (`🔑 Login & Keys`)**: Click into a username field on the live canvas, enter your Username & Password in the Quick Login toolbar, and hit **Auto-Fill & Login** (`Clear -> Username -> Tab -> Password -> Enter`), or use dedicated virtual keys (`Tab`, `Shift+Tab`, `Clear Input`, `Enter`, `Backspace`, `Esc`) and Unicode/OTP text injection.
 - **Side-by-Side Split View (`◫ Live & Login`)**: Watch and interact with Chrome live on the right pane while issuing chat commands on the left.
 
-### 3. Background FFmpeg Screen + Audio Recorder with Interactive Canvas Crop (ROI)
-- **Interactive Region-of-Interest (ROI) Crop Canvas (`✂️ Crop Region`)**: Draw any custom recording rectangle directly on the live HTML5 `<canvas>` overlay (or pick `16:9`, `9:16 Shorts/TikTok`, `1:1` presets) to record or snapshot **only a specific widget, video player, or chart** instead of the full `1920x1080` screen — automatically aligned to even `YUV420p` H.264 macroblocks.
+### 3. Background FFmpeg Screen + Audio Recorder with 8-Handle Precision ROI Crop
+- **Interactive 8-Handle ROI Crop Canvas (`✂️ ROI Region`)**: Zoom in up to `500%` and drag or fine-tune any of the **8 touch-friendly corner/edge resize handles** directly on the live HTML5 `<canvas>` overlay (or pick `16:9`, `9:16 Shorts/TikTok`, `1:1` presets) to record or snapshot **only a specific widget, video player, or chart** instead of the full `1920x1080` screen — automatically aligned to even `YUV420p` H.264 macroblocks.
 - **Manual or Timed Auto-Stop Recording**: Start unlimited background recording or set an automatic stop timer (`1m`, `5m`, `15m`, `30m`, `1h`, or custom duration via `/rec 10m`).
 - **Isolated Virtual Browser Audio**: Creates a dedicated PipeWire / PulseAudio null sink (`mybrowser_sink`) so FFmpeg records clean browser audio alongside `1920x1080` X11 video without playing sound out of the server's physical speakers.
 - **Instant Browser Seeking**: Encodes `H.264 (yuv420p)` with `-movflags +faststart` and serves recordings via HTTP `206 Partial Content` range streaming for instant seeking on Chrome, Safari, iOS, and Android.

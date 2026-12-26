@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=20261226-m5" />
+  <link rel="stylesheet" href="/styles.css?v=20261227-z1" />
 </head>
 <body>
   <!-- Optional PIN Auth Overlay -->
@@ -243,14 +243,17 @@
               <button id="liveFullscreenBtn" class="icon-btn-sm hide-xs" title="Phóng toàn màn hình">⛶</button>
             </div>
 
-            <!-- Canvas Mode Switcher: Remote Click vs Draw Record Crop Region -->
+            <!-- Canvas Mode Switcher: Remote Click vs Pan/Zoom vs Draw Record Crop Region -->
             <div class="canvas-tool-bar">
               <div class="tool-seg">
-                <button type="button" id="modeInteractBtn" class="seg-btn active" title="Chạm/Click để thao tác và đăng nhập trên Chrome">
-                  🖱️ Click / Chạm
+                <button type="button" id="modeInteractBtn" class="seg-btn active" title="Chạm để Click trên Chrome (khi đang Zoom: vuốt 1 ngón để trượt khung nhìn, chụm 2 ngón để Zoom)">
+                  🖱️ Click
                 </button>
-                <button type="button" id="modeCropBtn" class="seg-btn" title="Kéo trên Canvas để khoanh vùng cần Quay Video">
-                  ✂️ Vùng Record
+                <button type="button" id="modePanBtn" class="seg-btn" title="Chế độ trượt & phóng to khung nhìn kiểu Remote Desktop (chạm đúp để Zoom nhanh 2.5x)">
+                  ✋ Kéo / Zoom
+                </button>
+                <button type="button" id="modeCropBtn" class="seg-btn" title="Khoanh vùng mới hoặc kéo 8 góc/cạnh để tinh chỉnh vùng Quay Video">
+                  ✂️ Vùng ROI
                 </button>
               </div>
 
@@ -313,7 +316,14 @@
             <canvas id="overlayCanvas" class="overlay-canvas"></canvas>
             <div id="liveEmptyHint" class="live-overlay-hint">
               Đang kết nối luồng hình ảnh trực tiếp từ Chrome (:99)...<br />
-              <small>Chạm/Click vào ô đăng nhập để gõ tài khoản, hoặc bấm <b>✂️ Vùng Record</b> để khoanh vùng quay video</small>
+              <small>Chụm 2 ngón tay (hoặc bấm <b>🔍 +</b>) để Zoom kiểu Remote Desktop, chạm để Click hoặc kéo 8 cạnh khung <b>✂️ Vùng ROI</b></small>
+            </div>
+
+            <!-- Floating Remote Desktop Zoom HUD (Does NOT zoom webpage, zooms remote viewport!) -->
+            <div id="zoomHudBar" class="zoom-hud-bar">
+              <button type="button" id="zoomOutBtn" class="zoom-hud-btn" title="Thu nhỏ khung nhìn">−</button>
+              <button type="button" id="zoomResetBtn" class="zoom-hud-pct" title="Bấm để chuyển nhanh 100% ↔ 225%">🔍 100%</button>
+              <button type="button" id="zoomInBtn" class="zoom-hud-btn" title="Phóng to khung nhìn Remote Desktop">+</button>
             </div>
 
             <!-- Floating Crop Quick-Action Pill (Appears right on screen when a Crop Region is selected!) -->
@@ -503,6 +513,6 @@
   </div>
 
   <div id="toastContainer" class="toast-container"></div>
-  <script src="/app.js?v=20261226-m5"></script>
+  <script src="/app.js?v=20261227-z1"></script>
 </body>
 </html>

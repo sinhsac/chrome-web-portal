@@ -7,7 +7,10 @@
     currentView: 'chat',
     splitLive: false,
     liveMode: 'cdp',
-    canvasTool: 'interact', // 'interact' | 'crop'
+    canvasTool: 'interact', // 'interact' | 'pan' | 'crop'
+    viewZoom: 1, // 1.0 .. 5.0 Remote Desktop viewport zoom
+    viewPanX: 0, // CSS px pan offset from centered stage
+    viewPanY: 0,
     liveFrameWidth: 1920,
     liveFrameHeight: 1080,
     screenWidth: 1920,
@@ -288,6 +291,12 @@
     syncLiveSubscription();
     renderRecordingHeader();
     closeMobileSidebar();
+    if (viewName === 'live') {
+      requestAnimationFrame(() => {
+        getStageImageMetrics();
+        drawOverlayCanvas();
+      });
+    }
   }
 
   function toggleSplitLive() {
@@ -298,6 +307,12 @@
     $('workspaceGrid').classList.toggle('split-live', state.splitLive);
     $('splitViewBtn').classList.toggle('active', state.splitLive);
     syncLiveSubscription();
+    if (state.splitLive) {
+      requestAnimationFrame(() => {
+        getStageImageMetrics();
+        drawOverlayCanvas();
+      });
+    }
   }
 
   // ---- Renderers ----
@@ -457,10 +472,11 @@
 
   function setCanvasTool(tool) {
     state.canvasTool = tool;
-    const isCrop = tool === 'crop';
-    $('modeInteractBtn').classList.toggle('active', !isCrop);
-    $('modeCropBtn').classList.toggle('crop-active', isCrop);
-    $('liveStage').classList.toggle('crop-mode', isCrop);
+    $('modeInteractBtn')?.classList.toggle('active', tool === 'interact');
+    $('modePanBtn')?.classList.toggle('pan-active', tool === 'pan');
+    $('modeCropBtn')?.classList.toggle('crop-active', tool === 'crop');
+    $('liveStage')?.classList.toggle('pan-mode', tool === 'pan');
+    $('liveStage')?.classList.toggle('crop-mode', tool === 'crop');
     drawOverlayCanvas();
   }
 
@@ -907,23 +923,96 @@
     $('mediaModal').classList.add('hidden');
   }
 
-  // ---- Interactive Live Screen & Crop Region Overlay Canvas ----
+  // ---- Remote Desktop Viewport Camera (Zoom, Pan, Multi-Touch Pinch & 8-Handle ROI Crop) ----
+  function renderZoomHud() {
+    const pctBtn = $('zoomResetBtn');
+    if (!pctBtn) return;
+    const pct = Math.round((state.viewZoom || 1) * 100);
+    pctBtn.textContent = state.viewZoom > 1.02 ? `🔍 ${pct}% ↺` : '🔍 100%';
+    pctBtn.classList.toggle('zoomed', state.viewZoom > 1.02);
+  }
+
   function getStageImageMetrics() {
     const stage = $('liveStage');
     const img = $('liveScreenImg');
     if (!stage || !img) return null;
     const stageRect = stage.getBoundingClientRect();
-    if (!stageRect.width || !stageRect.height) return null;
+    const stageW = stageRect.width;
+    const stageH = stageRect.height;
+    if (!stageW || !stageH) return null;
 
     const natW = state.liveFrameWidth || img.naturalWidth || 1920;
     const natH = state.liveFrameHeight || img.naturalHeight || 1080;
-    const scale = Math.min(stageRect.width / natW, stageRect.height / natH);
+    const fitScale = Math.min(stageW / natW, stageH / natH);
+
+    state.viewZoom = Math.max(1, Math.min(5, Number(state.viewZoom) || 1));
+    const scale = fitScale * state.viewZoom;
     const drawnW = natW * scale;
     const drawnH = natH * scale;
-    const offsetX = (stageRect.width - drawnW) / 2;
-    const offsetY = (stageRect.height - drawnH) / 2;
 
-    return { stageRect, natW, natH, scale, drawnW, drawnH, offsetX, offsetY };
+    const maxPanX = Math.max(0, (drawnW - stageW) / 2);
+    const maxPanY = Math.max(0, (drawnH - stageH) / 2);
+    state.viewPanX = Math.max(-maxPanX, Math.min(maxPanX, state.viewPanX || 0));
+    state.viewPanY = Math.max(-maxPanY, Math.min(maxPanY, state.viewPanY || 0));
+
+    const offsetX = (stageW - drawnW) / 2 + state.viewPanX;
+    const offsetY = (stageH - drawnH) / 2 + state.viewPanY;
+
+    img.style.width = `${drawnW.toFixed(1)}px`;
+    img.style.height = `${drawnH.toFixed(1)}px`;
+    img.style.transform = `translate3d(${offsetX.toFixed(1)}px, ${offsetY.toFixed(1)}px, 0)`;
+
+    return {
+      stageRect,
+      stageW,
+      stageH,
+      natW,
+      natH,
+      fitScale,
+      scale,
+      drawnW,
+      drawnH,
+      offsetX,
+      offsetY,
+    };
+  }
+
+  function zoomAtStagePoint(targetZoom, focalStageX = null, focalStageY = null) {
+    const m0 = getStageImageMetrics();
+    const clampedZoom = Math.max(1, Math.min(5, Number(targetZoom) || 1));
+    if (!m0) {
+      state.viewZoom = clampedZoom;
+      if (clampedZoom <= 1.001) {
+        state.viewPanX = 0;
+        state.viewPanY = 0;
+      }
+      renderZoomHud();
+      return;
+    }
+
+    const fxStage = focalStageX !== null ? focalStageX : m0.stageW / 2;
+    const fyStage = focalStageY !== null ? focalStageY : m0.stageH / 2;
+    const frameFocalX = (fxStage - m0.offsetX) / m0.scale;
+    const frameFocalY = (fyStage - m0.offsetY) / m0.scale;
+
+    state.viewZoom = clampedZoom;
+    if (clampedZoom <= 1.001) {
+      state.viewZoom = 1;
+      state.viewPanX = 0;
+      state.viewPanY = 0;
+    } else {
+      const s1 = m0.fitScale * state.viewZoom;
+      const drawnW1 = m0.natW * s1;
+      const drawnH1 = m0.natH * s1;
+      const newOffsetX = fxStage - frameFocalX * s1;
+      const newOffsetY = fyStage - frameFocalY * s1;
+      state.viewPanX = newOffsetX - (m0.stageW - drawnW1) / 2;
+      state.viewPanY = newOffsetY - (m0.stageH - drawnH1) / 2;
+    }
+
+    getStageImageMetrics();
+    renderZoomHud();
+    drawOverlayCanvas();
   }
 
   function clientToFrameAndScreen(clientX, clientY) {
@@ -948,8 +1037,8 @@
     return { stageX, stageY, frameX, frameY, screenX, screenY };
   }
 
-  function screenRectToStageRect(rect) {
-    const m = getStageImageMetrics();
+  function screenRectToStageRect(rect, metrics = null) {
+    const m = metrics || getStageImageMetrics();
     if (!m || !rect) return null;
     let fx = rect.x;
     let fy = rect.y;
@@ -974,10 +1063,42 @@
     };
   }
 
+  function getCropHandles(sr) {
+    const mx = sr.x + sr.w / 2;
+    const my = sr.y + sr.h / 2;
+    return [
+      { id: 'nw', x: sr.x, y: sr.y },
+      { id: 'ne', x: sr.x + sr.w, y: sr.y },
+      { id: 'sw', x: sr.x, y: sr.y + sr.h },
+      { id: 'se', x: sr.x + sr.w, y: sr.y + sr.h },
+      { id: 'n', x: mx, y: sr.y },
+      { id: 's', x: mx, y: sr.y + sr.h },
+      { id: 'w', x: sr.x, y: my },
+      { id: 'e', x: sr.x + sr.w, y: my },
+    ];
+  }
+
+  function hitTestCropAction(stageX, stageY, rect) {
+    if (!rect) return 'new';
+    const sr = screenRectToStageRect(rect);
+    if (!sr) return 'new';
+    const hitRadius = 22; // generous touch-friendly radius
+    for (const h of getCropHandles(sr)) {
+      if (Math.hypot(stageX - h.x, stageY - h.y) <= hitRadius) {
+        return h.id;
+      }
+    }
+    if (stageX >= sr.x && stageX <= sr.x + sr.w && stageY >= sr.y && stageY <= sr.y + sr.h) {
+      return 'move';
+    }
+    return 'new';
+  }
+
   function drawOverlayCanvas() {
     const canvas = $('overlayCanvas');
     const stage = $('liveStage');
     if (!canvas || !stage) return;
+    const m = getStageImageMetrics();
     const w = stage.clientWidth;
     const h = stage.clientHeight;
     if (!w || !h) return;
@@ -994,11 +1115,10 @@
     ctx.clearRect(0, 0, w, h);
 
     const activeRect = state.dragCropRect || state.recordRegion;
-    if (activeRect) {
-      const sr = screenRectToStageRect(activeRect);
-      if (sr && sr.w > 4 && sr.h > 4) {
+    if (activeRect && m) {
+      const sr = screenRectToStageRect(activeRect, m);
+      if (sr && sr.w > 3 && sr.h > 3) {
         if (state.canvasTool === 'crop' || state.dragCropRect) {
-          // Spotlight dim outside crop region when actively cropping
           ctx.fillStyle = 'rgba(0, 0, 0, 0.52)';
           ctx.fillRect(0, 0, w, h);
           ctx.clearRect(sr.x, sr.y, sr.w, sr.h);
@@ -1010,17 +1130,16 @@
         ctx.strokeRect(sr.x, sr.y, sr.w, sr.h);
         ctx.setLineDash([]);
 
-        // Corner handles in crop mode
-        if (state.canvasTool === 'crop') {
-          ctx.fillStyle = '#f59e0b';
-          const hs = 8;
-          for (const [cx, cy] of [
-            [sr.x, sr.y],
-            [sr.x + sr.w, sr.y],
-            [sr.x, sr.y + sr.h],
-            [sr.x + sr.w, sr.y + sr.h],
-          ]) {
-            ctx.fillRect(cx - hs / 2, cy - hs / 2, hs, hs);
+        // 8 Touch-Friendly Resize Handles (4 corners + 4 mid-edges) in crop mode
+        if (state.canvasTool === 'crop' && !(state.recording && state.recording.active)) {
+          for (const hPt of getCropHandles(sr)) {
+            ctx.beginPath();
+            ctx.arc(hPt.x, hPt.y, hPt.id.length === 2 ? 6.5 : 5, 0, Math.PI * 2);
+            ctx.fillStyle = '#f59e0b';
+            ctx.fill();
+            ctx.lineWidth = 1.5;
+            ctx.strokeStyle = '#0f172a';
+            ctx.stroke();
           }
         }
 
@@ -1029,22 +1148,80 @@
         ctx.font = 'bold 12px monospace';
         const tw = ctx.measureText(label).width + 14;
         const lx = Math.max(4, Math.min(w - tw - 4, sr.x));
-        const ly = sr.y > 26 ? sr.y - 24 : sr.y + 6;
+        const ly = Math.max(44, sr.y > 26 ? sr.y - 24 : sr.y + 6);
         ctx.fillStyle = state.recording?.active ? 'rgba(220, 38, 38, 0.9)' : 'rgba(245, 158, 11, 0.92)';
         ctx.fillRect(lx, ly, tw, 20);
         ctx.fillStyle = state.recording?.active ? '#fff' : '#0f172a';
         ctx.fillText(label, lx + 7, ly + 14);
       }
     } else if (state.canvasTool === 'crop') {
-      // Guide hint banner at top of canvas
-      const hint = '✂ Kéo chuột trên màn hình này để khoanh vùng cần Quay Video';
-      ctx.font = '600 13px sans-serif';
-      const tw = ctx.measureText(hint).width + 24;
+      const hint = '✂ Chụm 2 ngón để Zoom, kéo 1 ngón để khoanh vùng';
+      ctx.font = '600 12.5px sans-serif';
+      const tw = Math.min(w - 16, ctx.measureText(hint).width + 22);
       const lx = (w - tw) / 2;
       ctx.fillStyle = 'rgba(245, 158, 11, 0.92)';
-      ctx.fillRect(lx, 12, tw, 28);
+      ctx.fillRect(lx, 46, tw, 26);
       ctx.fillStyle = '#0f172a';
-      ctx.fillText(hint, lx + 12, 30);
+      ctx.fillText(hint, lx + 11, 63);
+    }
+
+    // Remote Desktop Mini-Map Radar when Zoomed In (> 1.04x)
+    if (m && state.viewZoom > 1.04) {
+      const mapW = 92;
+      const mapH = Math.round(mapW * (m.natH / m.natW));
+      const mapX = w - mapW - 10;
+      const mapY = 10;
+
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+      ctx.fillRect(mapX, mapY, mapW, mapH);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(mapX, mapY, mapW, mapH);
+
+      // Active ROI box inside Mini-Map
+      if (activeRect) {
+        let rFx = activeRect.x;
+        let rFy = activeRect.y;
+        let rFw = activeRect.width;
+        let rFh = activeRect.height;
+        if (state.liveMode !== 'x11') {
+          const vp = state.viewportBounds || { x: 0, y: 88, width: 1920, height: 992 };
+          rFx = (activeRect.x - vp.x) * (m.natW / (vp.width || m.natW));
+          rFy = (activeRect.y - vp.y) * (m.natH / (vp.height || m.natH));
+          rFw = activeRect.width * (m.natW / (vp.width || m.natW));
+          rFh = activeRect.height * (m.natH / (vp.height || m.natH));
+        }
+        ctx.strokeStyle = state.recording?.active ? '#ef4444' : '#f59e0b';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(
+          mapX + (rFx / m.natW) * mapW,
+          mapY + (rFy / m.natH) * mapH,
+          (rFw / m.natW) * mapW,
+          (rFh / m.natH) * mapH
+        );
+      }
+
+      // Visible Camera Viewport Box inside Mini-Map
+      const visX = Math.max(0, -m.offsetX / m.scale);
+      const visY = Math.max(0, -m.offsetY / m.scale);
+      const visW = Math.min(m.natW - visX, w / m.scale);
+      const visH = Math.min(m.natH - visY, h / m.scale);
+
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
+      ctx.fillRect(
+        mapX + (visX / m.natW) * mapW,
+        mapY + (visY / m.natH) * mapH,
+        (visW / m.natW) * mapW,
+        (visH / m.natH) * mapH
+      );
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(
+        mapX + (visX / m.natW) * mapW,
+        mapY + (visY / m.natH) * mapH,
+        (visW / m.natW) * mapW,
+        (visH / m.natH) * mapH
+      );
     }
 
     // Visual click feedback ripples
@@ -1074,40 +1251,158 @@
     }
   }
 
+  function applyCropTransform(mode, origRect, startScreen, curScreen) {
+    const sw = state.screenWidth || 1920;
+    const sh = state.screenHeight || 1080;
+    const dx = curScreen.x - startScreen.x;
+    const dy = curScreen.y - startScreen.y;
+    const even = (n) => n - (n % 2);
+
+    if (mode === 'new') {
+      const x1 = even(Math.max(0, Math.min(startScreen.x, curScreen.x)));
+      const y1 = even(Math.max(0, Math.min(startScreen.y, curScreen.y)));
+      const x2 = Math.min(sw, Math.max(startScreen.x, curScreen.x));
+      const y2 = Math.min(sh, Math.max(startScreen.y, curScreen.y));
+      return {
+        x: x1,
+        y: y1,
+        width: Math.max(64, even(Math.min(sw - x1, x2 - x1))),
+        height: Math.max(64, even(Math.min(sh - y1, y2 - y1))),
+      };
+    }
+
+    if (mode === 'move') {
+      const nx = even(Math.max(0, Math.min(sw - origRect.width, origRect.x + dx)));
+      const ny = even(Math.max(0, Math.min(sh - origRect.height, origRect.y + dy)));
+      return { x: nx, y: ny, width: origRect.width, height: origRect.height };
+    }
+
+    // Corner or edge resize (nw, ne, sw, se, n, s, w, e)
+    let left = origRect.x;
+    let top = origRect.y;
+    let right = origRect.x + origRect.width;
+    let bottom = origRect.y + origRect.height;
+
+    if (mode.includes('w')) left = Math.max(0, Math.min(right - 64, origRect.x + dx));
+    if (mode.includes('e')) right = Math.min(sw, Math.max(left + 64, origRect.x + origRect.width + dx));
+    if (mode.includes('n')) top = Math.max(0, Math.min(bottom - 64, origRect.y + dy));
+    if (mode.includes('s')) bottom = Math.min(sh, Math.max(top + 64, origRect.y + origRect.height + dy));
+
+    const fx = even(Math.floor(left));
+    const fy = even(Math.floor(top));
+    const fw = Math.max(64, even(Math.floor(right - fx)));
+    const fh = Math.max(64, even(Math.floor(bottom - fy)));
+    return { x: fx, y: fy, width: Math.min(sw - fx, fw), height: Math.min(sh - fy, fh) };
+  }
+
   function bindLiveScreenEvents() {
     const stage = $('liveStage');
     const canvas = $('overlayCanvas');
-    let isPointerDown = false;
-    let cropStartScreen = null;
+    const activePointers = new Map(); // pointerId -> { clientX, clientY }
+    let pinchPrevDist = 0;
+    let pinchPrevMid = null;
+    let multiTouchSession = false;
 
-    window.addEventListener('resize', () => drawOverlayCanvas());
+    let mouseDownActive = false;
+    let panDragLast = null;
+    let pendingTouchTap = null;
+    let lastPanTapTs = 0;
+    let cropDragState = null; // { mode, origRect, startScreen }
+
+    window.addEventListener('resize', () => {
+      getStageImageMetrics();
+      drawOverlayCanvas();
+    });
+
+    function getTwoPointers() {
+      const pts = Array.from(activePointers.values());
+      if (pts.length < 2) return null;
+      const [p1, p2] = pts;
+      const dist = Math.hypot(p2.clientX - p1.clientX, p2.clientY - p1.clientY);
+      const mid = {
+        clientX: (p1.clientX + p2.clientX) / 2,
+        clientY: (p1.clientY + p2.clientY) / 2,
+      };
+      return { dist, mid };
+    }
 
     canvas.addEventListener('pointerdown', (ev) => {
       ev.preventDefault();
       canvas.setPointerCapture?.(ev.pointerId);
       stage.focus();
+      activePointers.set(ev.pointerId, { clientX: ev.clientX, clientY: ev.clientY });
+
+      // 2-Finger Pinch-to-Zoom & Pan overrides any 1-finger action immediately!
+      if (activePointers.size >= 2) {
+        multiTouchSession = true;
+        pendingTouchTap = null;
+        panDragLast = null;
+        if (cropDragState) {
+          cropDragState = null;
+          state.dragCropRect = null;
+          renderRegionUi();
+        }
+        const two = getTwoPointers();
+        if (two) {
+          pinchPrevDist = two.dist;
+          pinchPrevMid = two.mid;
+        }
+        drawOverlayCanvas();
+        return;
+      }
+
+      multiTouchSession = false;
       const pt = clientToFrameAndScreen(ev.clientX, ev.clientY);
       if (!pt) return;
-      isPointerDown = true;
 
+      // Mode 1: Pan / Zoom Remote Desktop camera
+      if (state.canvasTool === 'pan' || ev.button === 1) {
+        panDragLast = { clientX: ev.clientX, clientY: ev.clientY, moved: false };
+        return;
+      }
+
+      // Mode 2: ROI Crop Draw / Move / 8-Handle Precision Resize
       if (state.canvasTool === 'crop') {
         if (state.recording && state.recording.active) {
           toast('⚠️ Hãy dừng phiên quay hiện tại trước khi đổi kích thước vùng quay.');
-          isPointerDown = false;
           return;
         }
-        cropStartScreen = { x: pt.screenX, y: pt.screenY };
-        state.dragCropRect = { x: pt.screenX, y: pt.screenY, width: 64, height: 64 };
+        const baseRect = state.recordRegion;
+        const mode = hitTestCropAction(pt.stageX, pt.stageY, baseRect);
+        cropDragState = {
+          mode,
+          origRect: baseRect ? { ...baseRect } : null,
+          startScreen: { x: pt.screenX, y: pt.screenY },
+        };
+        if (mode === 'new') {
+          state.dragCropRect = { x: pt.screenX, y: pt.screenY, width: 64, height: 64 };
+        } else {
+          state.dragCropRect = { ...baseRect };
+        }
         renderRegionUi();
         drawOverlayCanvas();
         return;
       }
 
-      // Interactive Click & Login mode
+      // Mode 3: Interactive Click & Login
+      if (ev.pointerType === 'touch') {
+        // Defer click until pointerup so 2-finger pinch or 1-thumb pan while zoomed never misfires a click!
+        pendingTouchTap = {
+          startClientX: ev.clientX,
+          startClientY: ev.clientY,
+          lastClientX: ev.clientX,
+          lastClientY: ev.clientY,
+          moved: false,
+        };
+        return;
+      }
+
+      // Desktop Mouse: immediate press
+      mouseDownActive = true;
       state.clickRipples.push({ stageX: pt.stageX, stageY: pt.stageY, ts: Date.now() });
       drawOverlayCanvas();
 
-      const button = ev.button === 2 ? 'right' : ev.button === 1 ? 'middle' : 'left';
+      const button = ev.button === 2 ? 'right' : 'left';
       const targetX = state.liveMode === 'x11' ? pt.screenX : pt.frameX;
       const targetY = state.liveMode === 'x11' ? pt.screenY : pt.frameY;
       sendLiveInput({
@@ -1123,28 +1418,87 @@
 
     let lastMoveTs = 0;
     canvas.addEventListener('pointermove', (ev) => {
+      if (activePointers.has(ev.pointerId)) {
+        activePointers.set(ev.pointerId, { clientX: ev.clientX, clientY: ev.clientY });
+      }
+
+      // Handle 2-Finger Pinch-Zoom + Pan
+      if (activePointers.size >= 2) {
+        const two = getTwoPointers();
+        const m = getStageImageMetrics();
+        if (two && m && pinchPrevDist > 8 && pinchPrevMid) {
+          const midStageX = two.mid.clientX - m.stageRect.left;
+          const midStageY = two.mid.clientY - m.stageRect.top;
+          const panDx = two.mid.clientX - pinchPrevMid.clientX;
+          const panDy = two.mid.clientY - pinchPrevMid.clientY;
+          state.viewPanX += panDx;
+          state.viewPanY += panDy;
+          const ratio = two.dist / pinchPrevDist;
+          zoomAtStagePoint(state.viewZoom * ratio, midStageX, midStageY);
+          pinchPrevDist = two.dist;
+          pinchPrevMid = two.mid;
+        }
+        return;
+      }
+
+      if (multiTouchSession) return;
+
+      // Dedicated Pan mode drag
+      if (panDragLast) {
+        const dx = ev.clientX - panDragLast.clientX;
+        const dy = ev.clientY - panDragLast.clientY;
+        if (Math.hypot(dx, dy) > 4) panDragLast.moved = true;
+        panDragLast.clientX = ev.clientX;
+        panDragLast.clientY = ev.clientY;
+        state.viewPanX += dx;
+        state.viewPanY += dy;
+        getStageImageMetrics();
+        drawOverlayCanvas();
+        return;
+      }
+
       const pt = clientToFrameAndScreen(ev.clientX, ev.clientY);
       if (!pt) return;
 
+      // ROI Crop Drag / Resize / Move
       if (state.canvasTool === 'crop') {
-        if (!isPointerDown || !cropStartScreen) return;
-        const x1 = Math.min(cropStartScreen.x, pt.screenX);
-        const y1 = Math.min(cropStartScreen.y, pt.screenY);
-        const x2 = Math.max(cropStartScreen.x, pt.screenX);
-        const y2 = Math.max(cropStartScreen.y, pt.screenY);
-        state.dragCropRect = {
-          x: x1 - (x1 % 2),
-          y: y1 - (y1 % 2),
-          width: Math.max(64, x2 - x1 - ((x2 - x1) % 2)),
-          height: Math.max(64, y2 - y1 - ((y2 - y1) % 2)),
-        };
+        if (!cropDragState) return;
+        state.dragCropRect = applyCropTransform(
+          cropDragState.mode,
+          cropDragState.origRect,
+          cropDragState.startScreen,
+          { x: pt.screenX, y: pt.screenY }
+        );
         renderRegionUi();
         drawOverlayCanvas();
         return;
       }
 
+      // Touch in Interact mode: 1-thumb drag pans camera smoothly when zoomed in!
+      if (pendingTouchTap) {
+        const totalDist = Math.hypot(
+          ev.clientX - pendingTouchTap.startClientX,
+          ev.clientY - pendingTouchTap.startClientY
+        );
+        if (totalDist > 9) {
+          pendingTouchTap.moved = true;
+        }
+        if (pendingTouchTap.moved && state.viewZoom > 1.02) {
+          const dx = ev.clientX - pendingTouchTap.lastClientX;
+          const dy = ev.clientY - pendingTouchTap.lastClientY;
+          state.viewPanX += dx;
+          state.viewPanY += dy;
+          getStageImageMetrics();
+          drawOverlayCanvas();
+        }
+        pendingTouchTap.lastClientX = ev.clientX;
+        pendingTouchTap.lastClientY = ev.clientY;
+        return;
+      }
+
+      // Desktop mouse move
       const now = Date.now();
-      if (!isPointerDown && now - lastMoveTs < 65) return;
+      if (!mouseDownActive && now - lastMoveTs < 65) return;
       lastMoveTs = now;
       const targetX = state.liveMode === 'x11' ? pt.screenX : pt.frameX;
       const targetY = state.liveMode === 'x11' ? pt.screenY : pt.frameY;
@@ -1153,23 +1507,57 @@
         type: 'mouseMoved',
         x: targetX,
         y: targetY,
-        buttons: isPointerDown ? 1 : 0,
+        buttons: mouseDownActive ? 1 : 0,
       });
     });
 
-    canvas.addEventListener('pointerup', async (ev) => {
-      if (!isPointerDown) return;
-      isPointerDown = false;
+    async function handlePointerEnd(ev) {
+      activePointers.delete(ev.pointerId);
+      if (activePointers.size >= 2) {
+        const two = getTwoPointers();
+        if (two) {
+          pinchPrevDist = two.dist;
+          pinchPrevMid = two.mid;
+        }
+        return;
+      }
+      if (activePointers.size === 1 && multiTouchSession) {
+        return;
+      }
+      if (multiTouchSession && activePointers.size === 0) {
+        multiTouchSession = false;
+        return;
+      }
+
       const pt = clientToFrameAndScreen(ev.clientX, ev.clientY);
 
-      if (state.canvasTool === 'crop') {
+      if (panDragLast) {
+        const wasMoved = panDragLast.moved;
+        panDragLast = null;
+        if (!wasMoved && pt) {
+          const now = Date.now();
+          if (now - lastPanTapTs < 320) {
+            // Double-tap in Pan mode toggles 1x <-> 2.5x zoom at tap spot!
+            zoomAtStagePoint(state.viewZoom > 1.2 ? 1 : 2.5, pt.stageX, pt.stageY);
+            lastPanTapTs = 0;
+          } else {
+            lastPanTapTs = now;
+          }
+        }
+        return;
+      }
+
+      if (state.canvasTool === 'crop' && cropDragState) {
+        const wasNew = cropDragState.mode === 'new';
         const finalRect = state.dragCropRect;
         state.dragCropRect = null;
-        cropStartScreen = null;
+        cropDragState = null;
         if (finalRect && finalRect.width >= 64 && finalRect.height >= 64) {
           await saveRecordRegion(finalRect);
-          // Automatically switch back to Click/Interact mode so user can interact inside the framed region!
-          setCanvasTool('interact');
+          // Keep in crop mode when fine-tuning handles while zoomed; switch to interact only if not zoomed on new box
+          if (wasNew && state.viewZoom <= 1.05) {
+            setCanvasTool('interact');
+          }
         } else {
           renderRegionUi();
           drawOverlayCanvas();
@@ -1177,21 +1565,58 @@
         return;
       }
 
-      if (!pt) return;
-      const button = ev.button === 2 ? 'right' : ev.button === 1 ? 'middle' : 'left';
-      const targetX = state.liveMode === 'x11' ? pt.screenX : pt.frameX;
-      const targetY = state.liveMode === 'x11' ? pt.screenY : pt.frameY;
-      sendLiveInput({
-        kind: 'mouse',
-        type: 'mouseReleased',
-        x: targetX,
-        y: targetY,
-        button,
-        buttons: 0,
-        clickCount: 1,
-      });
-    });
+      if (pendingTouchTap) {
+        const tapInfo = pendingTouchTap;
+        pendingTouchTap = null;
+        if (!tapInfo.moved && pt) {
+          state.clickRipples.push({ stageX: pt.stageX, stageY: pt.stageY, ts: Date.now() });
+          drawOverlayCanvas();
+          const targetX = state.liveMode === 'x11' ? pt.screenX : pt.frameX;
+          const targetY = state.liveMode === 'x11' ? pt.screenY : pt.frameY;
+          sendLiveInput({
+            kind: 'mouse',
+            type: 'mousePressed',
+            x: targetX,
+            y: targetY,
+            button: 'left',
+            buttons: 1,
+            clickCount: 1,
+          });
+          setTimeout(() => {
+            sendLiveInput({
+              kind: 'mouse',
+              type: 'mouseReleased',
+              x: targetX,
+              y: targetY,
+              button: 'left',
+              buttons: 0,
+              clickCount: 1,
+            });
+          }, 35);
+        }
+        return;
+      }
 
+      if (mouseDownActive) {
+        mouseDownActive = false;
+        if (!pt) return;
+        const button = ev.button === 2 ? 'right' : 'left';
+        const targetX = state.liveMode === 'x11' ? pt.screenX : pt.frameX;
+        const targetY = state.liveMode === 'x11' ? pt.screenY : pt.frameY;
+        sendLiveInput({
+          kind: 'mouse',
+          type: 'mouseReleased',
+          x: targetX,
+          y: targetY,
+          button,
+          buttons: 0,
+          clickCount: 1,
+        });
+      }
+    }
+
+    canvas.addEventListener('pointerup', handlePointerEnd);
+    canvas.addEventListener('pointercancel', handlePointerEnd);
     canvas.addEventListener('contextmenu', (ev) => ev.preventDefault());
 
     stage.addEventListener(
@@ -1199,6 +1624,12 @@
       (ev) => {
         ev.preventDefault();
         const pt = clientToFrameAndScreen(ev.clientX, ev.clientY);
+        // Ctrl + Wheel or Trackpad Pinch -> Zoom Remote Desktop Viewport!
+        if (ev.ctrlKey || ev.metaKey || state.canvasTool === 'pan') {
+          const factor = ev.deltaY < 0 ? 1.18 : 1 / 1.18;
+          zoomAtStagePoint(state.viewZoom * factor, pt ? pt.stageX : null, pt ? pt.stageY : null);
+          return;
+        }
         const targetX = pt ? (state.liveMode === 'x11' ? pt.screenX : pt.frameX) : 960;
         const targetY = pt ? (state.liveMode === 'x11' ? pt.screenY : pt.frameY) : 540;
         sendLiveInput({
@@ -1325,11 +1756,30 @@
       toast('✂️ Kéo chuột trên khung hình Live để khoanh vùng cần Quay Video!');
     });
 
-    // Canvas Mode Switcher & Crop Presets
+    // Canvas Mode Switcher, Remote Desktop Zoom HUD & Crop Presets
     $('modeInteractBtn').addEventListener('click', () => setCanvasTool('interact'));
+    $('modePanBtn')?.addEventListener('click', () => {
+      setCanvasTool('pan');
+      toast('✋ Vuốt 1 ngón hoặc chụm 2 ngón để trượt & Zoom khung nhìn (chạm đúp để Zoom 2.5×)');
+    });
     $('modeCropBtn').addEventListener('click', () => {
       setCanvasTool('crop');
-      toast('✂️ Kéo chuột trên khung hình bên dưới để chọn vùng cần Record');
+      toast('✂️ Chụm 2 ngón để Zoom to, kéo 1 ngón để khoanh hoặc chỉnh 8 cạnh khung ROI');
+    });
+
+    $('zoomInBtn')?.addEventListener('click', () => {
+      zoomAtStagePoint(Math.min(5, Math.round((state.viewZoom + 0.75) * 100) / 100));
+    });
+    $('zoomOutBtn')?.addEventListener('click', () => {
+      zoomAtStagePoint(Math.max(1, Math.round((state.viewZoom - 0.75) * 100) / 100));
+    });
+    $('zoomResetBtn')?.addEventListener('click', () => {
+      // Quick 1-tap toggle: 100% -> 225% -> 100%
+      if (state.viewZoom > 1.05) {
+        zoomAtStagePoint(1);
+      } else {
+        zoomAtStagePoint(2.25);
+      }
     });
     $('clearRegionBtn').addEventListener('click', () => saveRecordRegion(null));
     $('snapRegionBtn').addEventListener('click', async () => {
