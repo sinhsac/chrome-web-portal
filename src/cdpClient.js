@@ -204,6 +204,7 @@ class CDPClient extends EventEmitter {
     this.screencastWanted = false;
     this._screencastRetryTimer = null;
     this._screencastBackoffMs = 800;
+    this.recordingLockTargetId = null; // Holds Focus Emulation & freezes background tabs during MP4 recording!
 
     this.recentlyClosed = new Map(); // targetId -> expireTimestampMs
     this.stats = {
@@ -291,6 +292,7 @@ class CDPClient extends EventEmitter {
       connected: this.stats.connected,
       host: `${this.activeHost}:${this.port}`,
       pooledSockets: openSockets,
+      recordingLocked: Boolean(this.recordingLockTargetId),
       reconnects: this.stats.reconnects,
       retries: this.stats.retries,
       lastOkAt: this.stats.lastOkAt,
@@ -683,9 +685,84 @@ class CDPClient extends EventEmitter {
     });
   }
 
+  // ---- MP4 Recording Priority Mode: Focus Emulation Lock + Background Tab Freeze ----
+  async enterRecordingLock(targetId = null) {
+    // Never waste Chrome CPU encoding CDP Screencast JPEGs while FFmpeg is recording an MP4!
+    await this._closeScreencastConn();
+
+    const pages = await this.listPages();
+    const recPage = targetId
+      ? pages.find((p) => p.id === targetId) || pages.find((p) => p.active) || pages[0]
+      : pages.find((p) => p.active) || pages[0];
+    if (!recPage) return;
+
+    this.recordingLockTargetId = recPage.id;
+    this.activeTargetId = recPage.id;
+
+    // 1. Lock OS/DOM Focus & Active Web Lifecycle on the recorded tab so ABR video streams stay at max HD!
+    try {
+      const conn = await this._getPooledConnection(recPage, false);
+      conn._focusLockApplied = true;
+      await conn.send('Page.enable').catch(() => {});
+      await conn.send('Page.bringToFront').catch(() => {});
+      await conn.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
+      await conn.send('Page.setWebLifecycleState', { state: 'active' }).catch(() => {});
+    } catch {}
+
+    // 2. Freeze non-recorded background tabs so 100% of CPU & bandwidth goes to the MP4 recording!
+    for (const p of pages) {
+      if (p.id === recPage.id) continue;
+      try {
+        const bgConn = await this._getPooledConnection(p, false);
+        await bgConn.send('Page.setWebLifecycleState', { state: 'frozen' }).catch(() => {});
+      } catch {}
+    }
+  }
+
+  async ensureRecordingLock() {
+    if (!this.recordingLockTargetId) return;
+    try {
+      const pages = await this.listPages();
+      const recPage =
+        pages.find((p) => p.id === this.recordingLockTargetId) || pages.find((p) => p.active) || pages[0];
+      if (!recPage) return;
+      this.recordingLockTargetId = recPage.id;
+      const conn = await this._getPooledConnection(recPage, false);
+      if (!conn._focusLockApplied) {
+        conn._focusLockApplied = true;
+        await conn.send('Page.bringToFront').catch(() => {});
+        await conn.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
+        await conn.send('Page.setWebLifecycleState', { state: 'active' }).catch(() => {});
+      }
+    } catch {}
+  }
+
+  async exitRecordingLock() {
+    this.recordingLockTargetId = null;
+    try {
+      const pages = await this.listPages();
+      for (const p of pages) {
+        try {
+          const conn = this.pool.get(p.id);
+          if (conn && conn.isOpen()) {
+            conn._focusLockApplied = false;
+            await conn.send('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
+            await conn.send('Page.setWebLifecycleState', { state: 'active' }).catch(() => {});
+          }
+        } catch {}
+      }
+    } catch {}
+
+    if (this.screencastWanted) {
+      this.startScreencast().catch(() => {});
+    }
+  }
+
   // ---- Live Interactive Screencast with Exponential Backoff Reconnect ----
   async startScreencast(targetId = null) {
     this.screencastWanted = true;
+    // Defer heavy CDP screencast while an MP4 recording holds priority lock
+    if (this.recordingLockTargetId) return;
     if (this._screencastRetryTimer) {
       clearTimeout(this._screencastRetryTimer);
       this._screencastRetryTimer = null;

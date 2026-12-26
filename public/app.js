@@ -370,7 +370,8 @@
     if ($('telemRam')) $('telemRam').textContent = `${t.ramUsedGB ?? 0}/${t.ramTotalGB ?? 0}G`;
     if ($('telemCdp') && t.cdp) {
       const ok = Boolean(t.cdp.connected);
-      $('telemCdp').textContent = ok ? `OK(${t.cdp.pooledSockets || 0})` : 'RECONNECTING...';
+      const lockBadge = t.cdp.recordingLocked ? '·HQ-LOCK' : '';
+      $('telemCdp').textContent = ok ? `OK(${t.cdp.pooledSockets || 0}${lockBadge})` : 'RECONNECTING...';
       $('telemCdp').style.color = ok ? 'var(--green)' : 'var(--amber)';
     }
     if (t.recording) setRecordingState(t.recording);
@@ -1026,7 +1027,8 @@
   function renderSettingsForm() {
     const s = state.settings || {};
     $('openNewTabCheck').checked = s.openInNewTab !== false;
-    $('setFps').value = String(s.defaultFps || 24);
+    if ($('setVideoQuality')) $('setVideoQuality').value = s.videoQuality || 'hq';
+    $('setFps').value = String(s.defaultFps || 30);
     $('setRetDays').value = s.retentionMaxDays || 0;
     $('setRetGB').value = s.retentionMaxGB || 0;
     $('setAudio').checked = s.recordAudio !== false;
@@ -2420,7 +2422,8 @@
       const body = {
         openInNewTab: $('openNewTabCheck').checked,
         autoSnapOnOpen: $('setAutoSnap').checked,
-        defaultFps: Number($('setFps').value) || 24,
+        videoQuality: $('setVideoQuality') ? $('setVideoQuality').value : 'hq',
+        defaultFps: Number($('setFps').value) || 30,
         recordAudio: $('setAudio').checked,
         retentionMaxDays: Number($('setRetDays').value) || 0,
         retentionMaxGB: Number($('setRetGB').value) || 0,

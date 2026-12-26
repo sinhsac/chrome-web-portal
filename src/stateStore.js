@@ -47,10 +47,11 @@ class StateStore {
       settings: {
         openInNewTab: true,
         autoSnapOnOpen: true,
-        defaultFps: 24,
+        defaultFps: 30,
+        videoQuality: 'hq', // 'ultra' (CRF 17) | 'hq' (CRF 19) | 'standard' (CRF 23)
         recordAudio: true,
         recordRegion: null, // null = full 1920x1080, or { x, y, width, height } in X11 screen pixels
-        liveViewMode: 'cdp', // 'cdp' (interactive fast tab) | 'x11' (full desktop/browser window)
+        liveViewMode: 'rover',
         retentionMaxGB: 0,
         retentionMaxDays: 0,
         pinHash: '',
@@ -63,10 +64,16 @@ class StateStore {
       if (fs.existsSync(this.stateFile)) {
         const raw = JSON.parse(fs.readFileSync(this.stateFile, 'utf8'));
         const def = this._defaultState();
+        const mergedSettings = { ...def.settings, ...(raw.settings || {}) };
+        // Auto-upgrade legacy default 24fps to 30fps HQ once when videoQuality is introduced
+        if (!raw.settings || !raw.settings.videoQuality) {
+          mergedSettings.videoQuality = 'hq';
+          if (mergedSettings.defaultFps === 24) mergedSettings.defaultFps = 30;
+        }
         return {
           ...def,
           ...raw,
-          settings: { ...def.settings, ...(raw.settings || {}) },
+          settings: mergedSettings,
         };
       }
     } catch (err) {

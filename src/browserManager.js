@@ -83,6 +83,15 @@ class BrowserManager extends EventEmitter {
       }
 
       this.cdpFailStreak = 0;
+      if (this.cdp.recordingLockTargetId) {
+        // Quiet Recording Guard Mode: keep Focus Emulation locked, avoid unnecessary DOM JS evaluations!
+        await this.cdp.ensureRecordingLock();
+        const tabs = await this.cdp.listPages();
+        this.store.syncOpenTabs(tabs);
+        this.emit('tabsUpdated', tabs);
+        return;
+      }
+
       const tabs = await this.syncTabs();
       // Ensure at least 1 open window exists on X11 so headed Chrome never goes windowless
       if (tabs.length === 0 && !this._ensureChromePromise) {
@@ -356,12 +365,18 @@ class BrowserManager extends EventEmitter {
         '--password-store=basic',
         '--disable-infobars',
         '--disable-session-crashed-bubble',
-        '--disable-features=TranslateUI',
+        '--disable-gpu',
+        '--disable-dev-shm-usage',
+        '--disable-background-timer-throttling',
+        '--disable-backgrounding-occluded-windows',
+        '--disable-renderer-backgrounding',
+        '--disable-ipc-flooding-protection',
+        '--disable-renderer-accessibility',
+        '--disable-features=TranslateUI,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,HighEfficiencyModeAvailable,BatterySaverModeAvailable,BackForwardCache',
         '--autoplay-policy=no-user-gesture-required',
         '--window-position=0,0',
         `--window-size=${this.width},${this.height}`,
         '--start-maximized',
-        '--disable-dev-shm-usage',
         'https://www.google.com',
       ];
 
@@ -588,7 +603,9 @@ class BrowserManager extends EventEmitter {
     if (!(await this.cdp.isReady())) return [];
     const tabs = await this.cdp.listPages();
     this.store.syncOpenTabs(tabs);
-    this.refreshViewportBounds().catch(() => {});
+    if (!this.cdp.recordingLockTargetId) {
+      this.refreshViewportBounds().catch(() => {});
+    }
     this.emit('tabsUpdated', tabs);
     return tabs;
   }

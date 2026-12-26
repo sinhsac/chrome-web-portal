@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=20261227-r4" />
+  <link rel="stylesheet" href="/styles.css?v=20261227-r5" />
 </head>
 <body>
   <!-- Optional PIN Auth Overlay -->
@@ -520,27 +520,35 @@
                 <form id="settingsForm" class="stack-form">
                   <div class="form-grid-2">
                     <div>
-                      <label>FPS quay video mặc định</label>
-                      <select id="setFps">
-                        <option value="15">15 FPS (Tiết kiệm dung lượng)</option>
-                        <option value="24">24 FPS (Chuẩn mượt)</option>
-                        <option value="30">30 FPS (Mượt cao)</option>
+                      <label>Chất lượng nén MP4 (H.264 High Profile)</label>
+                      <select id="setVideoQuality">
+                        <option value="ultra">Ultra Sharp (CRF 17 · Siêu nét)</option>
+                        <option value="hq" selected>HD Sắc nét (CRF 19 · Mặc định)</option>
+                        <option value="standard">Tiết kiệm dung lượng (CRF 23)</option>
                       </select>
                     </div>
                     <div>
-                      <label>Tự dọn file cũ hơn (ngày, 0=Tắt)</label>
-                      <input type="number" id="setRetDays" min="0" value="0" />
+                      <label>FPS quay video mặc định (CFR)</label>
+                      <select id="setFps">
+                        <option value="30" selected>30 FPS (Mượt chuẩn HD)</option>
+                        <option value="24">24 FPS (Điện ảnh)</option>
+                        <option value="15">15 FPS (Tiết kiệm)</option>
+                      </select>
                     </div>
                   </div>
                   <div class="form-grid-2">
                     <div>
+                      <label>Tự dọn file cũ hơn (ngày, 0=Tắt)</label>
+                      <input type="number" id="setRetDays" min="0" value="0" />
+                    </div>
+                    <div>
                       <label>Giới hạn dung lượng Media (GB, 0=Tắt)</label>
                       <input type="number" id="setRetGB" min="0" step="1" value="0" />
                     </div>
-                    <div>
-                      <label>Đặt mã PIN bảo vệ LAN (để trống = Tắt PIN)</label>
-                      <input type="password" id="setPin" placeholder="Không đổi / Nhập PIN mới..." />
-                    </div>
+                  </div>
+                  <div class="form-row">
+                    <label>Đặt mã PIN bảo vệ LAN (để trống = Tắt PIN)</label>
+                    <input type="password" id="setPin" placeholder="Không đổi / Nhập PIN mới..." />
                   </div>
                   <label class="checkbox-line">
                     <input type="checkbox" id="setAudio" checked />
@@ -618,6 +626,6 @@
   </div>
 
   <div id="toastContainer" class="toast-container"></div>
-  <script src="/app.js?v=20261227-r4"></script>
+  <script src="/app.js?v=20261227-r5"></script>
 </body>
 </html>

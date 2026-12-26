@@ -274,6 +274,8 @@ class MediaService extends EventEmitter {
       id: this.recording.id,
       filename: this.recording.filename,
       fps: this.recording.fps,
+      quality: this.recording.quality || 'hq',
+      crf: this.recording.crf || 19,
       withAudio: this.recording.withAudio,
       startedAt: this.recording.startedAt,
       elapsedSec,
@@ -291,6 +293,7 @@ class MediaService extends EventEmitter {
   async startRecording({
     maxDurationSec = 0, // 0 = manual stop (unlimited, capped safely at 6 hours)
     fps = null,
+    quality = null, // 'ultra' (CRF 17) | 'hq' (CRF 19) | 'standard' (CRF 23)
     withAudio = null,
     region = undefined,
   } = {}) {
@@ -301,6 +304,9 @@ class MediaService extends EventEmitter {
     await this.browser.ensureChrome();
     this.browser.parkMouseCursor();
     const active = await this.browser.cdp.getActivePage();
+    // Engage CDP Focus Emulation & freeze background tabs so Chrome renders video at max HD & steady FPS!
+    await this.browser.cdp.enterRecordingLock(active?.id || null);
+
     const url = (active && active.url) || '';
     const title = (active && active.title) || 'Chrome Recording';
     const domainSlug = this._safeSlug(this.store.extractDomain(url));
@@ -321,7 +327,11 @@ class MediaService extends EventEmitter {
       : `rec_${domainSlug}_${ts}.mp4`;
     const absPath = path.join(this.store.dirs.recordings, filename);
 
-    const targetFps = Math.max(5, Math.min(60, Number(fps) || this.store.state.settings.defaultFps || 24));
+    const targetFps = Math.max(5, Math.min(60, Number(fps) || this.store.state.settings.defaultFps || 30));
+    const qMode = quality || this.store.state.settings.videoQuality || 'hq';
+    const crf = qMode === 'ultra' ? 17 : qMode === 'standard' ? 23 : 19;
+    const audioBitrate = qMode === 'standard' ? '128k' : '192k';
+
     const wantAudio =
       withAudio !== null ? Boolean(withAudio) : Boolean(this.store.state.settings.recordAudio);
     const useAudio = wantAudio && this.browser.audioReady;
@@ -331,7 +341,7 @@ class MediaService extends EventEmitter {
       '-loglevel',
       'warning',
       '-thread_queue_size',
-      '512',
+      '2048',
       '-f',
       'x11grab',
       '-framerate',
@@ -347,7 +357,7 @@ class MediaService extends EventEmitter {
     if (useAudio) {
       ffArgs.push(
         '-thread_queue_size',
-        '512',
+        '2048',
         '-f',
         'pulse',
         '-i',
@@ -356,20 +366,39 @@ class MediaService extends EventEmitter {
     }
 
     ffArgs.push(
+      '-fps_mode',
+      'cfr',
       '-c:v',
       'libx264',
       '-preset',
-      'veryfast',
+      'superfast',
       '-crf',
-      '23',
+      String(crf),
+      '-profile:v',
+      'high',
+      '-level',
+      '4.2',
       '-pix_fmt',
       'yuv420p',
+      '-g',
+      String(targetFps * 2),
       '-movflags',
       '+faststart'
     );
 
     if (useAudio) {
-      ffArgs.push('-c:a', 'aac', '-b:a', '128k', '-ac', '2');
+      ffArgs.push(
+        '-c:a',
+        'aac',
+        '-b:a',
+        audioBitrate,
+        '-ar',
+        '48000',
+        '-ac',
+        '2',
+        '-af',
+        'aresample=async=1000:first_pts=0'
+      );
     }
 
     ffArgs.push(absPath);
@@ -392,6 +421,8 @@ class MediaService extends EventEmitter {
       filename,
       absPath,
       fps: targetFps,
+      quality: qMode,
+      crf,
       withAudio: useAudio,
       region: activeRegion,
       width: recW,
@@ -492,6 +523,9 @@ class MediaService extends EventEmitter {
       clearTimeout(this._stopTimer);
       this._stopTimer = null;
     }
+
+    // Release CDP Focus Emulation & unfreeze background tabs
+    this.browser.cdp.exitRecordingLock().catch(() => {});
 
     this.emit('recordingStatus', { active: false });
 

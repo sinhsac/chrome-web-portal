@@ -1121,7 +1121,10 @@ app.post('/api/settings', requireAuth, (req, res) => {
   const s = store.state.settings;
   if (body.openInNewTab !== undefined) s.openInNewTab = Boolean(body.openInNewTab);
   if (body.autoSnapOnOpen !== undefined) s.autoSnapOnOpen = Boolean(body.autoSnapOnOpen);
-  if (body.defaultFps !== undefined) s.defaultFps = Math.max(5, Math.min(60, Number(body.defaultFps) || 24));
+  if (body.defaultFps !== undefined) s.defaultFps = Math.max(5, Math.min(60, Number(body.defaultFps) || 30));
+  if (body.videoQuality !== undefined && ['ultra', 'hq', 'standard'].includes(body.videoQuality)) {
+    s.videoQuality = body.videoQuality;
+  }
   if (body.recordAudio !== undefined) s.recordAudio = Boolean(body.recordAudio);
   if (body.retentionMaxGB !== undefined) s.retentionMaxGB = Math.max(0, Number(body.retentionMaxGB) || 0);
   if (body.retentionMaxDays !== undefined) s.retentionMaxDays = Math.max(0, Number(body.retentionMaxDays) || 0);
