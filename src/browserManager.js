@@ -18,8 +18,12 @@ class BrowserManager extends EventEmitter {
     this.cdpPort = Number(config.cdpPort) || 9229;
     this.chromeBin = config.chromeBin || '/usr/bin/google-chrome';
     this.audioSinkName = config.audioSinkName || 'mybrowser_sink';
-    this.profileDir = store.dirs.profile;
+    this.profileDir = config.profileDir || store.dirs.profile;
     this.logsDir = store.dirs.logs;
+    this.profileId = config.profileId || 'default';
+    this.profileName = config.profileName || 'Mặc định';
+    this.manageDisplay = config.manageDisplay !== false;
+    this.startUrl = config.startUrl || 'https://www.google.com';
 
     this.cdp = new CDPClient({ host: '127.0.0.1', port: this.cdpPort });
     this.xvncProc = null;
@@ -38,9 +42,13 @@ class BrowserManager extends EventEmitter {
 
   async init() {
     this.shuttingDown = false;
-    await this.ensureDisplay();
-    this._ensureX11InputWorker();
-    await this.ensureAudioSink();
+    if (this.manageDisplay) {
+      await this.ensureDisplay();
+      this._ensureX11InputWorker();
+      await this.ensureAudioSink();
+    } else {
+      this._ensureX11InputWorker();
+    }
     await this.ensureChrome();
 
     this.cdp.on('screencastFrame', (frame) => this.emit('screencastFrame', frame));
@@ -57,23 +65,25 @@ class BrowserManager extends EventEmitter {
     if (this.shuttingDown || this._watchdogBusy) return;
     this._watchdogBusy = true;
     try {
-      // 1. Ensure X11 display & input bridge are alive
-      if (!this._isDisplayAlive()) {
-        console.warn('[Watchdog] X11 display offline, restoring...');
-        await this.ensureDisplay();
-      } else {
-        this._ensureX11InputWorker();
+      // 1. Ensure X11 display & input bridge are alive (primary manager owns X11 display)
+      if (this.manageDisplay) {
+        if (!this._isDisplayAlive()) {
+          console.warn('[Watchdog] X11 display offline, restoring...');
+          await this.ensureDisplay();
+        } else {
+          this._ensureX11InputWorker();
+        }
       }
 
       // 2. Check CDP health & auto-heal frozen/crashed Chrome
       const ready = await this.cdp.isReady();
       if (!ready) {
         this.cdpFailStreak += 1;
-        console.warn(`[Watchdog] CDP unreachable (streak=${this.cdpFailStreak})`);
+        console.warn(`[Watchdog] CDP unreachable on profile '${this.profileId}' (streak=${this.cdpFailStreak})`);
         this.cdp.resetAllConnections();
 
         if (!this.chromeProc || this.cdpFailStreak >= 3) {
-          console.warn('[Watchdog] Auto-healing Chrome & CDP session...');
+          console.warn(`[Watchdog] Auto-healing Chrome & CDP session for profile '${this.profileId}'...`);
           this.autoHealCount += 1;
           this.cdpFailStreak = 0;
           await this.restartChrome();
@@ -93,9 +103,16 @@ class BrowserManager extends EventEmitter {
       }
 
       const tabs = await this.syncTabs();
+      // Probe active tab responsiveness & load state (detect hung/timeout/error pages)
+      if (tabs.length > 0) {
+        const active = tabs.find((t) => t.active) || tabs[0];
+        if (active) {
+          await this.cdp.probeTabHealth(active.id, 1500).catch(() => {});
+        }
+      }
       // Ensure at least 1 open window exists on X11 so headed Chrome never goes windowless
       if (tabs.length === 0 && !this._ensureChromePromise) {
-        await this.cdp.createTab('https://www.google.com', true);
+        await this.cdp.createTab(this.startUrl, true);
         await this.syncTabs();
       }
     } finally {
@@ -704,12 +721,12 @@ class BrowserManager extends EventEmitter {
         });
       });
     }
-    if (this.wmProc) {
+    if (this.manageDisplay && this.wmProc) {
       try {
         this.wmProc.kill('SIGTERM');
       } catch {}
     }
-    if (this.xvncProc) {
+    if (this.manageDisplay && this.xvncProc) {
       try {
         this.xvncProc.kill('SIGTERM');
       } catch {}

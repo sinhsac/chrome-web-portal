@@ -44,6 +44,19 @@ class StateStore {
       ],
       media: [],
       schedules: [],
+      profiles: [
+        {
+          id: 'default',
+          name: 'Mặc định (Chính)',
+          color: '#3b82f6',
+          cdpPort: Number(process.env.CDP_PORT) || 9229,
+          profileDir: path.join(this.dataDir, 'profile'),
+          isDefault: true,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+      activeProfileId: 'default',
+      servers: [],
       settings: {
         openInNewTab: true,
         autoSnapOnOpen: true,
@@ -70,9 +83,15 @@ class StateStore {
           mergedSettings.videoQuality = 'hq';
           if (mergedSettings.defaultFps === 24) mergedSettings.defaultFps = 30;
         }
+        const profiles = Array.isArray(raw.profiles) && raw.profiles.length > 0
+          ? raw.profiles
+          : def.profiles;
         return {
           ...def,
           ...raw,
+          profiles,
+          activeProfileId: raw.activeProfileId || profiles[0].id || 'default',
+          servers: Array.isArray(raw.servers) ? raw.servers : [],
           settings: mergedSettings,
         };
       }

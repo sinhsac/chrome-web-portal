@@ -1,9 +1,38 @@
 'use strict';
 
 (function () {
+  const getOrCreateClientId = () => {
+    let cid = localStorage.getItem('mybrowser_client_id');
+    if (!cid) {
+      cid = `cl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      localStorage.setItem('mybrowser_client_id', cid);
+    }
+    return cid;
+  };
+  const guessDeviceName = () => {
+    const saved = localStorage.getItem('mybrowser_client_name');
+    if (saved) return saved;
+    const ua = navigator.userAgent || '';
+    if (/iPhone/i.test(ua)) return 'iPhone';
+    if (/iPad/i.test(ua)) return 'iPad';
+    if (/Android/i.test(ua)) return 'Android';
+    if (/Macintosh/i.test(ua)) return 'Mac';
+    if (/Windows/i.test(ua)) return 'Windows PC';
+    return 'Browser';
+  };
+
   const state = {
     token: localStorage.getItem('mybrowser_token') || '',
     theme: localStorage.getItem('mybrowser_theme') || 'dark',
+    clientId: getOrCreateClientId(),
+    clientName: guessDeviceName(),
+    wsConnected: false,
+    wsRttMs: null,
+    controlLock: { lockEnabled: true, locked: false, holder: null, isOwner: false, isLockedByOther: false, canControl: true },
+    queueStatus: { depth: 0, running: null },
+    profiles: [],
+    activeProfileId: 'default',
+    servers: [],
     currentView: 'chat',
     splitLive: false,
     liveMode: 'rover', // 'rover' (0% stream, smart static snap) | 'rover-3s' | 'cdp' | 'x11'
@@ -149,7 +178,12 @@
   }
 
   async function api(path, opts = {}) {
-    const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+    const headers = {
+      'Content-Type': 'application/json',
+      'x-client-id': state.clientId,
+      'x-client-name': encodeURIComponent(state.clientName || 'Thiết bị LAN'),
+      ...(opts.headers || {}),
+    };
     if (state.token) headers['x-portal-token'] = state.token;
     const res = await fetch(path, {
       ...opts,
@@ -160,6 +194,9 @@
     if (res.status === 401 && data.authRequired) {
       $('authModal').classList.remove('hidden');
       throw new Error('Cần xác thực mã PIN');
+    }
+    if (res.status === 423 && data.controlLock) {
+      renderControlLock(data.controlLock);
     }
     if (!res.ok) {
       const err = new Error(data.error || `HTTP ${res.status}`);
@@ -183,24 +220,68 @@
     );
   }
 
+  let wsPingTimer = null;
+
+  function renderLiveConnStatus(status, rttMs = null) {
+    const dot = $('liveConnDot');
+    const txt = $('liveConnText');
+    if (!dot || !txt) return;
+    dot.className = 'conn-dot';
+    if (status === 'connected') {
+      dot.classList.add('conn-ok');
+      const rttLabel = rttMs !== null ? ` ${rttMs}ms` : '';
+      const modeLabel =
+        state.liveMode === 'rover' || state.liveMode === 'rover-3s' ? 'Rover' : 'Live';
+      txt.textContent = `${modeLabel}${rttLabel}`;
+    } else if (status === 'reconnecting') {
+      dot.classList.add('conn-wait');
+      txt.textContent = 'Đang nối lại...';
+    } else {
+      dot.classList.add('conn-err');
+      txt.textContent = 'Mất kết nối';
+    }
+  }
+
   function connectWs() {
     if (state.ws) {
       try {
         state.ws.close();
       } catch {}
     }
+    if (wsPingTimer) {
+      clearInterval(wsPingTimer);
+      wsPingTimer = null;
+    }
+    renderLiveConnStatus('reconnecting');
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${location.host}/ws${state.token ? `?token=${encodeURIComponent(state.token)}` : ''}`;
+    const qs = new URLSearchParams();
+    if (state.token) qs.set('token', state.token);
+    qs.set('clientId', state.clientId);
+    qs.set('clientName', state.clientName);
+    const wsUrl = `${proto}//${location.host}/ws?${qs.toString()}`;
     const ws = new WebSocket(wsUrl);
     state.ws = ws;
 
     ws.onopen = () => {
+      state.wsConnected = true;
+      renderLiveConnStatus('connected', state.wsRttMs);
       syncLiveSubscription();
+      ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+      wsPingTimer = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+        }
+      }, 5000);
     };
 
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
+        if (msg.type === 'pong') {
+          state.wsRttMs = Math.max(0, Date.now() - Number(msg.ts || Date.now()));
+          renderLiveConnStatus('connected', state.wsRttMs);
+          return;
+        }
         if (msg.type === 'authRequired') {
           $('authModal').classList.remove('hidden');
           return;
@@ -208,7 +289,31 @@
         if (msg.type === 'hello') {
           if (msg.payload?.recording) setRecordingState(msg.payload.recording);
           if (msg.payload?.mission) renderMissionStatus(msg.payload.mission);
+          if (msg.payload?.controlLock) renderControlLock(msg.payload.controlLock);
           if (msg.payload?.telemetry) renderTelemetry(msg.payload.telemetry);
+          return;
+        }
+        if (msg.type === 'controlLock') {
+          renderControlLock(msg.payload);
+          return;
+        }
+        if (msg.type === 'controlRequest') {
+          if (state.controlLock?.isOwner && msg.payload?.clientId !== state.clientId) {
+            toast(`✋ "${msg.payload.name}" đang xin quyền điều khiển Chrome.`);
+          }
+          return;
+        }
+        if (msg.type === 'controlDenied') {
+          if (msg.payload?.controlLock) renderControlLock(msg.payload.controlLock);
+          toast(`🔒 ${msg.payload?.error || 'Đang ở chế độ Chỉ xem.'}`);
+          return;
+        }
+        if (msg.type === 'profileChanged') {
+          state.activeProfileId = msg.payload?.activeProfileId || 'default';
+          if ($('activeProfileBadge')) {
+            $('activeProfileBadge').textContent = msg.payload?.activeProfileName || state.activeProfileId;
+          }
+          loadProfilesAndServers();
           return;
         }
         if (msg.type === 'telemetry') {
@@ -285,6 +390,12 @@
     };
 
     ws.onclose = () => {
+      state.wsConnected = false;
+      if (wsPingTimer) {
+        clearInterval(wsPingTimer);
+        wsPingTimer = null;
+      }
+      renderLiveConnStatus('reconnecting');
       setTimeout(() => {
         if (state.ws === ws) connectWs();
       }, 2200);
@@ -359,23 +470,198 @@
     }
   }
 
+  function renderControlLock(lock) {
+    if (!lock) return;
+    const holderId = lock.holder?.clientId || null;
+    const isOwner = Boolean(holderId && holderId === state.clientId);
+    const isLockedByOther = Boolean(lock.lockEnabled && holderId && holderId !== state.clientId);
+    state.controlLock = {
+      ...lock,
+      isOwner,
+      isLockedByOther,
+      canControl: !isLockedByOther,
+    };
+
+    const btn = $('controlLockBtn');
+    if (btn) {
+      btn.classList.remove('owner', 'locked-other');
+      if (!lock.lockEnabled) {
+        btn.textContent = '🔓 Mở tự do';
+      } else if (isOwner) {
+        btn.classList.add('owner');
+        btn.textContent = '🎮 Bạn điều khiển';
+      } else if (isLockedByOther) {
+        btn.classList.add('locked-other');
+        btn.textContent = `👁 Chỉ xem (${lock.holder.name})`;
+      } else {
+        btn.textContent = '🔓 Tự do';
+      }
+    }
+
+    const banner = $('viewOnlyBanner');
+    if (banner) {
+      banner.classList.toggle('hidden', !isLockedByOther);
+      if (isLockedByOther && $('viewOnlyText')) {
+        $('viewOnlyText').innerHTML = `👁 <b>Chỉ xem</b> — <b>${escapeHtml(
+          lock.holder.name
+        )}</b> đang giữ quyền điều khiển (tự nhả sau ${lock.holder.remainingSec ?? 180}s nhàn rỗi).`;
+      }
+    }
+
+    const swSum = $('swLockSummary');
+    if (swSum) {
+      if (!lock.lockEnabled) swSum.textContent = 'Chế độ khoá đang TẮT (nhiều người cùng điều khiển)';
+      else if (isOwner) swSum.textContent = `Bạn (${state.clientName}) đang giữ quyền điều khiển`;
+      else if (isLockedByOther) swSum.textContent = `${lock.holder.name} đang giữ quyền điều khiển`;
+      else swSum.textContent = 'Đang trống — ai thao tác trước sẽ giữ quyền';
+    }
+    if ($('swLockEnabledCheck')) {
+      $('swLockEnabledCheck').checked = Boolean(lock.lockEnabled);
+    }
+  }
+
   function renderTelemetry(t) {
     if (!t) return;
     state.telemetry = t;
-    if ($('telemStatusLbl')) {
-      $('telemStatusLbl').textContent =
-        state.liveMode === 'rover' || state.liveMode === 'rover-3s' ? 'ROVER SNAP' : 'LIVE STREAM';
+    if (state.wsConnected) {
+      renderLiveConnStatus('connected', state.wsRttMs);
     }
     if ($('telemCpu')) $('telemCpu').textContent = `${t.cpuPct ?? 0}%`;
     if ($('telemRam')) $('telemRam').textContent = `${t.ramUsedGB ?? 0}/${t.ramTotalGB ?? 0}G`;
     if ($('telemCdp') && t.cdp) {
       const ok = Boolean(t.cdp.connected);
-      const lockBadge = t.cdp.recordingLocked ? '·HQ-LOCK' : '';
-      $('telemCdp').textContent = ok ? `OK(${t.cdp.pooledSockets || 0}${lockBadge})` : 'RECONNECTING...';
+      const lockBadge = t.cdp.recordingLocked ? '·HQ' : '';
+      $('telemCdp').textContent = ok ? `OK(${t.cdp.pooledSockets || 0}${lockBadge})` : 'WAIT';
       $('telemCdp').style.color = ok ? 'var(--green)' : 'var(--amber)';
+    }
+    if ($('telemTabState') && t.cdp) {
+      const el = $('telemTabState');
+      if (t.cdp.hungTabs > 0) {
+        el.innerHTML = 'Tab: <b style="color:var(--red)">⚠️ Treo</b>';
+      } else if (t.cdp.errorTabs > 0) {
+        el.innerHTML = 'Tab: <b style="color:var(--red)">❌ Lỗi</b>';
+      } else if (t.cdp.loadingTabs > 0) {
+        el.innerHTML = 'Tab: <b style="color:var(--amber)">⏳ Đang tải</b>';
+      } else {
+        el.innerHTML = 'Tab: <b style="color:var(--green)">✓ Sẵn sàng</b>';
+      }
+    }
+    if ($('telemQueue') && t.queue) {
+      state.queueStatus = t.queue;
+      const el = $('telemQueue');
+      if (t.queue.running || t.queue.depth > 0) {
+        el.innerHTML = `Q: <b style="color:var(--amber)">${t.queue.depth}${
+          t.queue.running ? '·' + escapeHtml(t.queue.running.name) : ''
+        }</b>`;
+      } else {
+        el.innerHTML = `Q: <b>0</b>`;
+      }
+    }
+    if (t.controlLock) {
+      renderControlLock(t.controlLock);
+    }
+    if (t.activeProfileName && $('activeProfileBadge')) {
+      $('activeProfileBadge').textContent = t.activeProfileName;
     }
     if (t.recording) setRecordingState(t.recording);
     if (t.mission) renderMissionStatus(t.mission);
+  }
+
+  function tabStateIcon(t) {
+    if (t.crashed) return '💥';
+    if (t.hung) return '⚠️';
+    if (t.loadState === 'error') return '❌';
+    if (t.loadState === 'loading') return '⏳';
+    return t.active ? '🟢' : '🔵';
+  }
+
+  async function loadProfilesAndServers() {
+    try {
+      const [pRes, sRes] = await Promise.all([api('/api/profiles'), api('/api/servers')]);
+      state.profiles = pRes.profiles || [];
+      state.activeProfileId = pRes.activeProfileId || 'default';
+      state.servers = sRes.servers || [];
+      const activeP = state.profiles.find((p) => p.id === state.activeProfileId);
+      if (activeP && $('activeProfileBadge')) {
+        $('activeProfileBadge').textContent = activeP.name;
+      }
+      renderSwitcherModalLists(sRes.lanIps || [], sRes.port || 3456);
+    } catch {}
+  }
+
+  function renderSwitcherModalLists(lanIps = [], port = 3456) {
+    const pList = $('profilesList');
+    if (pList) {
+      pList.innerHTML =
+        state.profiles
+          .map(
+            (p) => `
+        <div class="sw-item ${p.active ? 'active' : ''}">
+          <div class="sw-item-meta">
+            <span class="profile-dot" style="background:${escapeHtml(p.color || '#3b82f6')}"></span>
+            <div style="min-width:0">
+              <div style="font-size:13px;font-weight:600">${escapeHtml(p.name)} ${
+                p.active ? '<span style="color:var(--green);font-size:11px">(Đang chọn)</span>' : ''
+              }</div>
+              <div class="muted-xs">CDP :${p.cdpPort} · ${p.running ? `🟢 ${p.tabsCount} tab` : '⚪ Đang tắt'}</div>
+            </div>
+          </div>
+          <div style="display:flex;gap:5px">
+            ${
+              !p.active
+                ? `<button type="button" class="mini-btn active-accent" data-act="switch-profile" data-id="${escapeHtml(p.id)}">Chuyển sang</button>`
+                : ''
+            }
+            ${
+              !p.isDefault && p.running
+                ? `<button type="button" class="mini-btn" data-act="stop-profile" data-id="${escapeHtml(p.id)}">Tắt</button>`
+                : ''
+            }
+            ${
+              !p.isDefault
+                ? `<button type="button" class="mini-btn danger" data-act="del-profile" data-id="${escapeHtml(p.id)}">🗑</button>`
+                : ''
+            }
+          </div>
+        </div>`
+          )
+          .join('') || '<div class="muted-xs">Chưa có Profile nào</div>';
+    }
+
+    const sList = $('serversList');
+    if (sList) {
+      const localIp = lanIps.find((ip) => ip.startsWith('192.168.')) || lanIps[0] || location.hostname;
+      const localHtml = `
+        <div class="sw-item active">
+          <div class="sw-item-meta">
+            <span>🟢</span>
+            <div>
+              <div style="font-size:13px;font-weight:600">Máy chủ này (Local)</div>
+              <div class="muted-xs">http://${escapeHtml(localIp)}:${port}</div>
+            </div>
+          </div>
+          <span class="status-badge open">Đang mở</span>
+        </div>`;
+      const remoteHtml = (state.servers || [])
+        .map(
+          (s) => `
+        <div class="sw-item">
+          <div class="sw-item-meta">
+            <span>🖥️</span>
+            <div style="min-width:0">
+              <div style="font-size:13px;font-weight:600">${escapeHtml(s.name)}</div>
+              <div class="muted-xs" style="overflow:hidden;text-overflow:ellipsis">${escapeHtml(s.url)}</div>
+            </div>
+          </div>
+          <div style="display:flex;gap:5px">
+            <a class="mini-btn active-accent" href="${escapeHtml(s.url)}" target="_self">Chuyển ↗</a>
+            <button type="button" class="mini-btn danger" data-act="del-server" data-id="${escapeHtml(s.id)}">🗑</button>
+          </div>
+        </div>`
+        )
+        .join('');
+      sList.innerHTML = localHtml + remoteHtml;
+    }
   }
 
   function renderMissionStatus(msn) {
@@ -650,7 +936,8 @@
           meaningfulTabs
             .map(
               (t) => `
-            <div class="chat-tab-pill ${t.active ? 'active' : ''}" data-act="focus-tab-live" data-id="${escapeHtml(t.id)}" title="Chạm để xem Tab, bấm ✕ để đóng ngay">
+            <div class="chat-tab-pill ${t.active ? 'active' : ''}" data-act="focus-tab-live" data-id="${escapeHtml(t.id)}" title="${escapeHtml(t.errorText || t.title || t.url)}">
+              <span>${tabStateIcon(t)}</span>
               <span class="chat-tab-pill-title">${escapeHtml(t.title || t.url)}</span>
               <button type="button" class="tab-close-hit" data-act="close-tab" data-id="${escapeHtml(t.id)}" title="Đóng tab này">✕</button>
             </div>`
@@ -668,8 +955,8 @@
       state.tabs
         .map(
           (t) => `
-      <div class="side-item ${t.active ? 'active' : ''}" data-act="focus-tab" data-id="${escapeHtml(t.id)}">
-        <span>${t.active ? '🟢' : '🔵'}</span>
+      <div class="side-item ${t.active ? 'active' : ''}" data-act="focus-tab" data-id="${escapeHtml(t.id)}" title="${escapeHtml(t.errorText || t.url)}">
+        <span>${tabStateIcon(t)}</span>
         <div class="side-item-info">
           <div class="side-item-title">${escapeHtml(t.title || t.url)}</div>
           <div class="side-item-sub">${escapeHtml(t.url)}</div>
@@ -687,7 +974,8 @@
     strip.innerHTML = state.tabs
       .map(
         (t) => `
-      <div class="chrome-tab ${t.active ? 'active' : ''}" data-act="focus-tab" data-id="${escapeHtml(t.id)}">
+      <div class="chrome-tab ${t.active ? 'active' : ''}" data-act="focus-tab" data-id="${escapeHtml(t.id)}" title="${escapeHtml(t.errorText || t.url)}">
+        <span>${tabStateIcon(t)}</span>
         <span class="chrome-tab-title">${escapeHtml(t.title || t.url)}</span>
         <button class="chrome-tab-close" data-act="close-tab" data-id="${escapeHtml(t.id)}" title="Đóng">✕</button>
       </div>`
@@ -1828,7 +2116,12 @@
       state.status = data.status;
       setRecordingState(data.recording || { active: false });
       if (data.mission) renderMissionStatus(data.mission);
+      if (data.controlLock) renderControlLock(data.controlLock);
+      if (Array.isArray(data.profiles)) state.profiles = data.profiles;
+      if (data.activeProfileId) state.activeProfileId = data.activeProfileId;
+      if (Array.isArray(data.servers)) state.servers = data.servers;
       if (data.telemetry) renderTelemetry(data.telemetry);
+      renderSwitcherModalLists(data.lanIps || [], data.port || 3456);
       state.storage = data.storage;
       state.messages = data.messages || [];
       state.sessions = data.sessions || [];
@@ -2089,6 +2382,114 @@
     });
 
     // Chat submit & Quick Chips
+    // Remote Control Lock & Profile/Server Switcher UI
+    $('controlLockBtn')?.addEventListener('click', async () => {
+      try {
+        if (state.controlLock?.isOwner) {
+          const res = await api('/api/control/release', { method: 'POST' });
+          renderControlLock(res.status);
+          toast('🔓 Đã nhả quyền điều khiển cho thiết bị khác.');
+        } else if (state.controlLock?.isLockedByOther) {
+          $('switcherModal')?.classList.remove('hidden');
+          loadProfilesAndServers();
+        } else {
+          const res = await api('/api/control/acquire', { method: 'POST', body: { name: state.clientName } });
+          renderControlLock(res.status);
+          toast('🎮 Bạn đang giữ quyền điều khiển độc quyền!');
+        }
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+
+    $('requestControlBtn')?.addEventListener('click', async () => {
+      try {
+        const res = await api('/api/control/request', { method: 'POST', body: { name: state.clientName } });
+        renderControlLock(res.status);
+        toast('✋ Đã gửi yêu cầu xin quyền điều khiển.');
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+
+    $('takeoverControlBtn')?.addEventListener('click', async () => {
+      try {
+        const res = await api('/api/control/acquire', { method: 'POST', body: { force: true, name: state.clientName } });
+        renderControlLock(res.status);
+        toast('⚡ Đã giành quyền điều khiển Chrome!');
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+
+    $('switcherModalBtn')?.addEventListener('click', () => {
+      if ($('deviceNameInput')) $('deviceNameInput').value = state.clientName;
+      $('switcherModal')?.classList.remove('hidden');
+      loadProfilesAndServers();
+    });
+    $('closeSwitcherBtn')?.addEventListener('click', () => $('switcherModal')?.classList.add('hidden'));
+    $('switcherModal')?.addEventListener('click', (ev) => {
+      if (ev.target === $('switcherModal')) $('switcherModal').classList.add('hidden');
+    });
+
+    $('saveDeviceNameBtn')?.addEventListener('click', () => {
+      const val = ($('deviceNameInput')?.value || '').trim().slice(0, 40);
+      if (!val) return;
+      state.clientName = val;
+      localStorage.setItem('mybrowser_client_name', val);
+      toast(`✅ Đã lưu tên thiết bị: ${val}`);
+      connectWs();
+    });
+
+    $('swAcquireLockBtn')?.addEventListener('click', async () => {
+      const res = await api('/api/control/acquire', { method: 'POST', body: { force: true, name: state.clientName } });
+      renderControlLock(res.status);
+      toast('🎮 Đã giữ quyền điều khiển!');
+    });
+    $('swReleaseLockBtn')?.addEventListener('click', async () => {
+      const res = await api('/api/control/release', { method: 'POST', body: { force: true } });
+      renderControlLock(res.status);
+      toast('🔓 Đã nhả quyền điều khiển.');
+    });
+    $('swLockEnabledCheck')?.addEventListener('change', async (ev) => {
+      const res = await api('/api/control/enabled', { method: 'POST', body: { enabled: ev.target.checked } });
+      renderControlLock(res.controlLock);
+    });
+
+    $('createProfileForm')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const inp = $('newProfileName');
+      const name = inp.value.trim();
+      if (!name) return;
+      try {
+        const colors = ['#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#06b6d4'];
+        const color = colors[state.profiles.length % colors.length];
+        await api('/api/profiles', { method: 'POST', body: { name, color } });
+        inp.value = '';
+        await loadProfilesAndServers();
+        toast(`✅ Đã tạo Profile độc lập "${name}"`);
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+
+    $('addServerForm')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const name = $('newServerName').value.trim();
+      const url = $('newServerUrl').value.trim();
+      if (!url) return;
+      try {
+        await api('/api/servers', { method: 'POST', body: { name, url } });
+        $('newServerName').value = '';
+        $('newServerUrl').value = '';
+        await loadProfilesAndServers();
+        toast('✅ Đã thêm máy chủ Chrome vào danh sách chuyển nhanh!');
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+
+    $('openNewTabCheck').addEventListener('change', () => {});
     $('chatForm').addEventListener('submit', async (ev) => {
       ev.preventDefault();
       const input = $('chatInput');
@@ -2575,6 +2976,28 @@
           } else {
             await startRecordingFlow();
           }
+        } else if (act === 'switch-profile') {
+          toast('🔄 Đang chuyển Chrome Profile...');
+          const res = await api(`/api/profiles/${encodeURIComponent(id)}/switch`, { method: 'POST' });
+          state.activeProfileId = res.activeProfileId;
+          state.profiles = res.profiles || [];
+          state.tabs = res.status?.tabs || [];
+          renderTabsAndSessions();
+          await loadProfilesAndServers();
+          $('switcherModal')?.classList.add('hidden');
+          toast('✅ Đã chuyển sang Profile mới!');
+        } else if (act === 'stop-profile') {
+          await api(`/api/profiles/${encodeURIComponent(id)}/stop`, { method: 'POST' });
+          await loadProfilesAndServers();
+          toast('⏹ Đã tắt tiến trình Chrome của Profile phụ.');
+        } else if (act === 'del-profile') {
+          await api(`/api/profiles/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          await loadProfilesAndServers();
+          toast('🗑 Đã xoá Profile phụ.');
+        } else if (act === 'del-server') {
+          await api(`/api/servers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          await loadProfilesAndServers();
+          toast('🗑 Đã xoá máy chủ khỏi danh sách.');
         } else if (act === 'open-clear-modal') {
           $('clearHistoryModal')?.classList.remove('hidden');
         } else if (act === 'del-chat-msg') {

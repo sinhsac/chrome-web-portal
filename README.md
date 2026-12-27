@@ -16,7 +16,9 @@ All browser tabs, recordings, and scheduled capture jobs run **100% detached in 
 ## Why Chrome Web Portal?
 
 - **Headed Browser, Zero Monitor Required**: Runs real Google Chrome in **headed mode** on a dedicated `Xtigervnc` X11 display (`:99`, `1920x1080`, 24-bit color) with `xfwm4` — preserving full WebGL, extensions, media codecs, and authentic browser fingerprints without interfering with your physical display or XRDP sessions.
-- **Single Persistent Chrome Profile**: Uses one dedicated user profile directory (`DATA_DIR/profile`). Log into websites once via the interactive Live Screen and keep your cookies, localStorage, and authenticated sessions permanently.
+- **Multi-Profile Independent Chrome & Quick Server Switcher (`🧩 Profile / Server`)**: Create and switch between isolated Chrome profiles (separate cookies, history, extensions, and CDP ports `9229`, `9230`, ...) on the same host, plus register and quick-switch between multiple LAN Chrome Web Portal servers.
+- **Single-Controller Remote Control Lock (`🔓 / 🎮 / 👁`)**: Prevents multi-user mouse, keyboard, and tab conflicts — one device holds exclusive control while all others stay in real-time **View-Only** mode with **Request Control**, **Force Takeover**, and idle auto-release.
+- **Serialized Command Queue & Tab Health Detection**: FIFO async command queue (`Q`) with automatic retries/backoff eliminates racing CDP commands, while active tab probing detects `loading`, `interactive`, `complete`, `hung/timeout`, `error`, and renderer crash states in real time alongside live WebSocket RTT latency.
 - **Resilient Pooled CDP Engine & Self-Healing Watchdog**: Maintains persistent per-tab multiplexed CDP WebSockets with 15s Ping/Pong keepalive, automatic socket retry on `ECONNRESET`, dual-stack `127.0.0.1` / `[::1]` failover, and a 4s background watchdog that auto-heals frozen or crashed Chrome processes without interrupting X11 or active recordings.
 - **Mars Rover Telemetry & Smart Snapshot Architecture (`🛰️ Rover Snap`)**: Defaults to zero-bandwidth static `1920x1080` snapshots (auto-refreshing `+300ms` and `+1.15s` after every remote Click, Key, or Navigation) while streaming a 220-byte/sec **1Hz Mission Control Telemetry** heartbeat (`CPU`, `RAM`, FFmpeg live write `KB/s`, elapsed timer, mission countdown) for instant `0ms` command responsiveness over Wi-Fi.
 - **Autonomous Segmented Recording Missions (`/auto`, `/mission`)**: Dispatch unattended server missions that open a URL, auto-play media, record in safe auto-split MP4 chunks (e.g. every 10–30 min), and automatically close the browser tab on completion to free RAM.
@@ -165,6 +167,10 @@ Then open **`http://<your-server-lan-ip>:3456`** from any device on your network
 | `POST` | `/api/browser/input` | Dispatch remote mouse, key, or 1-click `loginFill` (`User -> Tab -> Pass -> Enter`) |
 | `POST` | `/api/record/region` | Set or clear the X11 Region-of-Interest (ROI) crop rectangle `{ x, y, width, height }` |
 | `POST` | `/api/mission/start`, `/api/mission/stop` | Dispatch or stop an autonomous multi-segment recording & auto-cleanup mission |
+| `GET` / `POST` | `/api/control/status`, `/acquire`, `/release`, `/request`, `/enabled` | Single-controller Remote Control Lock management |
+| `GET` / `POST` / `DELETE` | `/api/profiles`, `/api/profiles/:id/switch`, `/stop` | Create, switch, stop, or delete independent Chrome profiles |
+| `GET` / `POST` / `DELETE` | `/api/servers`, `/api/servers/:id` | Quick-switch registry for remote Chrome Web Portal LAN servers |
+| `GET` | `/api/queue/status` | Inspect FIFO serialized command queue depth, retries, and active operation |
 | `GET` | `/api/system/telemetry` | Read real-time CPU, RAM, FFmpeg write bitrate (`KB/s`), and active mission telemetry |
 | `POST` | `/api/schedules` | Create a background periodic screenshot job |
 | `POST` | `/api/timelapse` | Build an H.264 MP4 timelapse from a screenshot series |

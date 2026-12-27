@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=20261227-r5" />
+  <link rel="stylesheet" href="/styles.css?v=20261227-r6" />
 </head>
 <body>
   <!-- Optional PIN Auth Overlay -->
@@ -144,15 +144,37 @@
       <!-- Mars Rover Real-Time Mission Control Telemetry Bar -->
       <div id="telemetryStrip" class="telemetry-strip">
         <div class="telemetry-left">
-          <span class="telem-item">🛰️ <b id="telemStatusLbl">ROVER SNAP</b></span>
+          <span class="telem-item" title="Trạng thái kết nối Live View WebSocket theo thời gian thực">
+            <span id="liveConnDot" class="conn-dot conn-wait"></span>
+            <b id="liveConnText">Đang kết nối</b>
+          </span>
           <span class="telem-item">CDP: <b id="telemCdp" style="color:var(--green)">OK</b></span>
-          <span class="telem-item">CPU: <b id="telemCpu">--%</b></span>
-          <span class="telem-item">RAM: <b id="telemRam">--/-- GB</b></span>
+          <span class="telem-item" id="telemTabState" title="Trạng thái tải trang của tab đang hoạt động">Tab: <b>--</b></span>
+          <span class="telem-item" id="telemQueue" title="Hàng đợi lệnh tuần tự chống xung đột">Q: <b>0</b></span>
+          <span class="telem-item hide-xs">CPU: <b id="telemCpu">--%</b></span>
+          <span class="telem-item hide-xs">RAM: <b id="telemRam">--/-- GB</b></span>
           <span class="telem-item" id="telemMissionPill" style="display:none">🤖 <b id="telemMissionText"></b></span>
         </div>
-        <button type="button" id="topClearChatBtn" class="telem-clear-btn" title="Xoá lịch sử tin nhắn Chat / Phiên URL">
-          🗑 Xoá Chat
-        </button>
+        <div class="telemetry-right">
+          <button type="button" id="controlLockBtn" class="telem-pill-btn" title="Chế độ Remote Control Lock: chỉ 1 người điều khiển, người khác Chỉ xem">
+            🔓 Tự do
+          </button>
+          <button type="button" id="switcherModalBtn" class="telem-pill-btn accent" title="Chuyển nhanh giữa các Chrome Profile độc lập & Máy chủ Chrome">
+            🧩 <span id="activeProfileBadge">Mặc định</span> ▾
+          </button>
+          <button type="button" id="topClearChatBtn" class="telem-clear-btn" title="Xoá lịch sử tin nhắn Chat / Phiên URL">
+            🗑 <span class="hide-sm">Xoá Chat</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- View-Only Banner (shown automatically when another client holds Remote Control Lock) -->
+      <div id="viewOnlyBanner" class="view-only-banner hidden">
+        <span id="viewOnlyText">👁 Bạn đang ở chế độ <b>Chỉ xem</b> — thiết bị khác đang điều khiển.</span>
+        <div class="vo-actions">
+          <button type="button" id="requestControlBtn" class="vo-btn">✋ Xin quyền</button>
+          <button type="button" id="takeoverControlBtn" class="vo-btn danger">⚡ Giành quyền</button>
+        </div>
       </div>
 
       <!-- Always-Visible Active Recording Control Banner (Shows across Chat, Live, Gallery, Schedules!) -->
@@ -608,6 +630,62 @@
     </div>
   </div>
 
+  <!-- Chrome Profile & Server Quick Switcher + Remote Control Lock Modal -->
+  <div id="switcherModal" class="modal hidden">
+    <div class="modal-card switcher-card">
+      <div class="media-viewer-head">
+        <div>
+          <h3>🧩 Chuyển Chrome Profile &amp; Máy chủ</h3>
+          <div class="muted-xs">Quản lý nhiều Profile độc lập, chuyển đổi nhanh máy chủ Chrome LAN và khoá điều khiển</div>
+        </div>
+        <button type="button" id="closeSwitcherBtn" class="icon-btn">✕</button>
+      </div>
+
+      <div class="switcher-body">
+        <!-- Remote Control Lock & Device Identity -->
+        <section class="sw-section">
+          <div class="sw-head">🔒 Quyền điều khiển (Remote Control Lock)</div>
+          <div class="sw-row">
+            <input type="text" id="deviceNameInput" placeholder="Tên thiết bị của bạn (vd: iPhone, Laptop)..." />
+            <button type="button" id="saveDeviceNameBtn" class="mini-btn">Lưu tên</button>
+          </div>
+          <div class="sw-lock-status">
+            <span id="swLockSummary">Đang mở tự do</span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button type="button" id="swAcquireLockBtn" class="mini-btn active-accent">🎮 Giữ quyền</button>
+              <button type="button" id="swReleaseLockBtn" class="mini-btn">🔓 Nhả quyền</button>
+              <label class="checkbox-line" style="font-size:12px">
+                <input type="checkbox" id="swLockEnabledCheck" checked />
+                <span>Bật chế độ khoá</span>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <!-- Independent Chrome Profiles -->
+        <section class="sw-section">
+          <div class="sw-head">👤 Các Chrome Profile độc lập (trên máy này)</div>
+          <div id="profilesList" class="sw-list"></div>
+          <form id="createProfileForm" class="sw-row" style="margin-top:8px">
+            <input type="text" id="newProfileName" placeholder="Tên Profile mới (vd: Facebook Ads, Cá nhân)..." required />
+            <button type="submit" class="btn btn-primary" style="padding:6px 11px;font-size:12.5px">+ Tạo Profile</button>
+          </form>
+        </section>
+
+        <!-- Quick Switch Between Chrome Web Portal Servers -->
+        <section class="sw-section">
+          <div class="sw-head">🖥️ Chuyển nhanh giữa các Máy chủ Chrome</div>
+          <div id="serversList" class="sw-list"></div>
+          <form id="addServerForm" class="sw-row" style="margin-top:8px">
+            <input type="text" id="newServerName" placeholder="Tên máy (vd: PC Văn phòng)" style="flex:0.8" />
+            <input type="text" id="newServerUrl" placeholder="http://192.168.1.xx:3456" required />
+            <button type="submit" class="btn btn-tonal" style="padding:6px 11px;font-size:12.5px">+ Thêm</button>
+          </form>
+        </section>
+      </div>
+    </div>
+  </div>
+
   <!-- Lightbox / Cinema Video Player Modal -->
   <div id="mediaModal" class="modal hidden">
     <div class="modal-card media-viewer-card">
@@ -626,6 +704,6 @@
   </div>
 
   <div id="toastContainer" class="toast-container"></div>
-  <script src="/app.js?v=20261227-r5"></script>
+  <script src="/app.js?v=20261227-r6"></script>
 </body>
 </html>

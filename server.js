@@ -13,6 +13,8 @@ const { BrowserManager } = require('./src/browserManager');
 const { MediaService } = require('./src/mediaService');
 const { SchedulerService } = require('./src/schedulerService');
 const { MissionService } = require('./src/missionService');
+const { ControlLock } = require('./src/controlLock');
+const { ProfileManager } = require('./src/profileManager');
 
 const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT) || 3456;
@@ -27,18 +29,19 @@ if (process.env.PORTAL_PIN && !store.state.settings.pinHash) {
   store.saveNow();
 }
 
-const browser = new BrowserManager(
-  {
-    displayNum: process.env.DISPLAY_NUM || ':99',
-    vncPort: process.env.VNC_PORT || 5999,
-    screenWidth: process.env.SCREEN_WIDTH || 1920,
-    screenHeight: process.env.SCREEN_HEIGHT || 1080,
-    cdpPort: process.env.CDP_PORT || 9229,
-    chromeBin: process.env.CHROME_BIN || '/usr/bin/google-chrome',
-    audioSinkName: process.env.AUDIO_SINK_NAME || 'mybrowser_sink',
-  },
-  store
-);
+const browserConfig = {
+  displayNum: process.env.DISPLAY_NUM || ':99',
+  vncPort: process.env.VNC_PORT || 5999,
+  screenWidth: process.env.SCREEN_WIDTH || 1920,
+  screenHeight: process.env.SCREEN_HEIGHT || 1080,
+  cdpPort: process.env.CDP_PORT || 9229,
+  chromeBin: process.env.CHROME_BIN || '/usr/bin/google-chrome',
+  audioSinkName: process.env.AUDIO_SINK_NAME || 'mybrowser_sink',
+};
+
+let browser = new BrowserManager(browserConfig, store);
+const profileManager = new ProfileManager(browserConfig, store, browser);
+const controlLock = new ControlLock({ idleTimeoutSec: 180, disconnectGraceSec: 15 });
 
 const mediaService = new MediaService(store, browser);
 const scheduler = new SchedulerService(store, browser, mediaService);
@@ -127,6 +130,36 @@ function broadcast(type, payload) {
   }
 }
 
+function getClientIdentity(req) {
+  const clientId = String(req.headers['x-client-id'] || req.query.clientId || '').trim().slice(0, 64);
+  const rawName = req.headers['x-client-name'] || req.query.clientName || '';
+  let clientName = 'Thiết bị LAN';
+  try {
+    clientName = decodeURIComponent(String(rawName || '')).trim().slice(0, 40) || 'Thiết bị LAN';
+  } catch {
+    clientName = String(rawName || '').trim().slice(0, 40) || 'Thiết bị LAN';
+  }
+  return { clientId, clientName };
+}
+
+function requireControl(req, res, next) {
+  const { clientId, clientName } = getClientIdentity(req);
+  if (!clientId) return next(); // backward-compatible for curl/scripts without clientId
+  const check = controlLock.touch(clientId, clientName);
+  if (!check.allowed) {
+    return res.status(423).json({
+      error: check.error,
+      locked: true,
+      controlLock: check.status,
+    });
+  }
+  return next();
+}
+
+function enqueueOp(name, fn, opts = {}) {
+  return profileManager.getActiveQueue().enqueue(name, fn, opts);
+}
+
 function getSystemTelemetry() {
   const totalMem = os.totalmem();
   const freeMem = os.freemem();
@@ -140,6 +173,11 @@ function getSystemTelemetry() {
     ramTotalGB: Math.round((totalMem / (1024 ** 3)) * 10) / 10,
     ramPct: Math.round((usedMem / totalMem) * 100),
     cdp: browser.cdp.getHealth(),
+    queue: profileManager.getActiveQueue().getStatus(),
+    controlLock: controlLock.getStatus(),
+    activeProfileId: profileManager.activeProfileId,
+    activeProfileName: profileManager.getActive()?.meta?.name || 'Mặc định',
+    viewersCount: wss.clients.size,
     recording: mediaService.getRecordingStatus(),
     mission: missionService.getStatus(),
     ts: Date.now(),
@@ -288,7 +326,7 @@ function updateLiveStreamingDemand() {
   }
 }
 
-browser.on('screencastFrame', (frame) => {
+function handleScreencastFrame(frame) {
   const now = Date.now();
   let msg = null;
   for (const client of wss.clients) {
@@ -320,10 +358,47 @@ browser.on('screencastFrame', (frame) => {
       client.send(msg);
     }
   }
+}
+
+function handleTabsUpdated(tabs) {
+  broadcast('tabsUpdated', { tabs, sessions: store.state.sessions });
+}
+
+function bindActiveBrowserEvents(bm) {
+  bm.off('screencastFrame', handleScreencastFrame);
+  bm.off('tabsUpdated', handleTabsUpdated);
+  bm.on('screencastFrame', handleScreencastFrame);
+  bm.on('tabsUpdated', handleTabsUpdated);
+}
+
+bindActiveBrowserEvents(browser);
+
+profileManager.on('activeProfileChanged', (entry) => {
+  // Detach events from previous browser instance
+  if (browser && browser !== entry.browser) {
+    browser.cdp.stopScreencast().catch(() => {});
+    browser.off('screencastFrame', handleScreencastFrame);
+    browser.off('tabsUpdated', handleTabsUpdated);
+  }
+  browser = entry.browser;
+  mediaService.browser = browser;
+  scheduler.browser = browser;
+  missionService.browser = browser;
+  bindActiveBrowserEvents(browser);
+  updateLiveStreamingDemand();
+  broadcast('profileChanged', {
+    activeProfileId: entry.meta.id,
+    activeProfileName: entry.meta.name,
+  });
+  schedulePostActionRoverSnaps();
 });
 
-browser.on('tabsUpdated', (tabs) => {
-  broadcast('tabsUpdated', { tabs, sessions: store.state.sessions });
+controlLock.on('changed', (status) => {
+  broadcast('controlLock', status);
+});
+
+controlLock.on('request', (reqInfo) => {
+  broadcast('controlRequest', reqInfo);
 });
 
 mediaService.on('recordingStatus', (status) => {
@@ -350,6 +425,8 @@ wss.on('connection', (ws, req) => {
   const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const token = urlObj.searchParams.get('token') || '';
   ws.authed = !isAuthRequired() || token === makeAuthToken(store.state.settings.pinHash);
+  ws.clientId = String(urlObj.searchParams.get('clientId') || '').trim().slice(0, 64) || null;
+  ws.clientName = String(urlObj.searchParams.get('clientName') || 'Thiết bị LAN').trim().slice(0, 40) || 'Thiết bị LAN';
   ws.liveSubscribed = false;
   ws.liveMode = 'rover';
 
@@ -359,12 +436,15 @@ wss.on('connection', (ws, req) => {
     return;
   }
 
+  if (ws.clientId) controlLock.onClientConnected(ws.clientId);
+
   ws.send(
     JSON.stringify({
       type: 'hello',
       payload: {
         recording: mediaService.getRecordingStatus(),
         mission: missionService.getStatus(),
+        controlLock: controlLock.getStatus(ws.clientId),
         telemetry: getSystemTelemetry(),
       },
     })
@@ -373,6 +453,10 @@ wss.on('connection', (ws, req) => {
   ws.on('message', async (raw) => {
     try {
       const msg = JSON.parse(raw.toString());
+      if (msg.type === 'ping') {
+        ws.send(JSON.stringify({ type: 'pong', ts: msg.ts || Date.now() }));
+        return;
+      }
       if (msg.type === 'subscribeLive') {
         ws.liveSubscribed = Boolean(msg.enabled);
         const allowed = ['rover', 'rover-3s', 'cdp', 'x11'];
@@ -384,8 +468,30 @@ wss.on('connection', (ws, req) => {
       } else if (msg.type === 'requestRoverSnap') {
         await pushRoverSnapshot(ws);
       } else if (msg.type === 'input' && msg.action) {
-        await browser.dispatchUnifiedInput(msg.action);
-        if (msg.action.type !== 'mouseMoved') {
+        if (ws.clientId) {
+          const check = controlLock.touch(ws.clientId, ws.clientName);
+          if (!check.allowed) {
+            ws.send(
+              JSON.stringify({
+                type: 'controlDenied',
+                payload: { error: check.error, controlLock: check.status },
+              })
+            );
+            return;
+          }
+        }
+        const isMove = msg.action.type === 'mouseMoved';
+        await enqueueOp(
+          isMove ? 'mouseMove' : `input:${msg.action.kind || 'event'}`,
+          () => browser.dispatchUnifiedInput(msg.action),
+          {
+            retries: isMove ? 0 : 1,
+            timeoutMs: 6000,
+            coalesceKey: isMove ? 'mouseMoved' : null,
+            silent: isMove,
+          }
+        );
+        if (!isMove) {
           schedulePostActionRoverSnaps();
         }
       }
@@ -395,6 +501,16 @@ wss.on('connection', (ws, req) => {
   });
 
   ws.on('close', () => {
+    if (ws.clientId) {
+      let hasOther = false;
+      for (const c of wss.clients) {
+        if (c !== ws && c.readyState === WebSocket.OPEN && c.clientId === ws.clientId) {
+          hasOther = true;
+          break;
+        }
+      }
+      controlLock.onClientDisconnected(ws.clientId, hasOther);
+    }
     updateLiveStreamingDemand();
   });
 });
@@ -725,6 +841,7 @@ app.post('/api/auth/login', (req, res) => {
 
 app.get('/api/bootstrap', requireAuth, async (req, res) => {
   try {
+    const { clientId } = getClientIdentity(req);
     const status = await browser.getStatus();
     store.syncOpenTabs(status.tabs || []);
     res.json({
@@ -733,6 +850,11 @@ app.get('/api/bootstrap', requireAuth, async (req, res) => {
       status,
       recording: mediaService.getRecordingStatus(),
       mission: missionService.getStatus(),
+      controlLock: controlLock.getStatus(clientId),
+      queue: profileManager.getActiveQueue().getStatus(),
+      profiles: await profileManager.listProfiles(),
+      activeProfileId: profileManager.activeProfileId,
+      servers: store.state.servers || [],
       telemetry: getSystemTelemetry(),
       storage: store.getStorageStats(),
       messages: store.state.messages,
@@ -751,10 +873,143 @@ app.get('/api/bootstrap', requireAuth, async (req, res) => {
   }
 });
 
-// ---- Chat Routes ----
-app.post('/api/chat', requireAuth, async (req, res) => {
+// ---- Remote Control Lock Routes (Single Controller, Multi-Viewer) ----
+app.get('/api/control/status', requireAuth, (req, res) => {
+  const { clientId } = getClientIdentity(req);
+  res.json(controlLock.getStatus(clientId));
+});
+
+app.post('/api/control/acquire', requireAuth, (req, res) => {
+  const { clientId, clientName } = getClientIdentity(req);
+  const result = controlLock.acquire(clientId, req.body?.name || clientName, {
+    force: Boolean(req.body?.force),
+  });
+  if (!result.ok) return res.status(423).json(result);
+  res.json(result);
+});
+
+app.post('/api/control/release', requireAuth, (req, res) => {
+  const { clientId } = getClientIdentity(req);
+  const result = controlLock.release(clientId, { force: Boolean(req.body?.force) });
+  if (!result.ok) return res.status(403).json(result);
+  res.json(result);
+});
+
+app.post('/api/control/request', requireAuth, (req, res) => {
+  const { clientId, clientName } = getClientIdentity(req);
+  res.json(controlLock.requestControl(clientId, req.body?.name || clientName));
+});
+
+app.post('/api/control/enabled', requireAuth, (req, res) => {
+  res.json({ ok: true, controlLock: controlLock.setEnabled(Boolean(req.body?.enabled)) });
+});
+
+// ---- Operation Queue Status ----
+app.get('/api/queue/status', requireAuth, (req, res) => {
+  res.json(profileManager.getActiveQueue().getStatus());
+});
+
+// ---- Multi-Profile Independent Chrome Routes ----
+app.get('/api/profiles', requireAuth, async (req, res) => {
+  res.json({
+    activeProfileId: profileManager.activeProfileId,
+    profiles: await profileManager.listProfiles(),
+  });
+});
+
+app.post('/api/profiles', requireAuth, requireControl, async (req, res) => {
   try {
-    const reply = await handleChatInput(req.body?.text, { newTab: req.body?.newTab });
+    const profile = await profileManager.createProfile({
+      name: req.body?.name,
+      color: req.body?.color || '#10b981',
+    });
+    res.json({ ok: true, profile, profiles: await profileManager.listProfiles() });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/profiles/:id/switch', requireAuth, requireControl, async (req, res) => {
+  try {
+    if (mediaService.recording) {
+      return res.status(400).json({
+        error: 'Hãy dừng phiên quay video MP4 hiện tại trước khi chuyển Profile Chrome.',
+      });
+    }
+    const entry = await profileManager.switchProfile(req.params.id);
+    const status = await entry.browser.getStatus();
+    res.json({
+      ok: true,
+      activeProfileId: entry.meta.id,
+      profiles: await profileManager.listProfiles(),
+      status,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/profiles/:id/stop', requireAuth, requireControl, async (req, res) => {
+  try {
+    await profileManager.stopProfile(req.params.id);
+    res.json({
+      ok: true,
+      activeProfileId: profileManager.activeProfileId,
+      profiles: await profileManager.listProfiles(),
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/profiles/:id', requireAuth, requireControl, async (req, res) => {
+  try {
+    await profileManager.deleteProfile(req.params.id);
+    res.json({
+      ok: true,
+      activeProfileId: profileManager.activeProfileId,
+      profiles: await profileManager.listProfiles(),
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ---- Chrome Server Quick-Switcher Registry ----
+app.get('/api/servers', requireAuth, (req, res) => {
+  res.json({ servers: store.state.servers || [], lanIps: getLanAddresses(), port: PORT });
+});
+
+app.post('/api/servers', requireAuth, (req, res) => {
+  const name = String(req.body?.name || '').trim().slice(0, 40);
+  let url = String(req.body?.url || '').trim();
+  if (!url) return res.status(400).json({ error: 'Thiếu địa chỉ URL máy chủ' });
+  if (!/^https?:\/\//i.test(url)) url = `http://${url}`;
+  url = url.replace(/\/+$/, '');
+  const item = {
+    id: store.genId('srv'),
+    name: name || url.replace(/^https?:\/\//, ''),
+    url,
+    createdAt: new Date().toISOString(),
+  };
+  store.state.servers = store.state.servers || [];
+  store.state.servers.push(item);
+  store.saveNow();
+  res.json({ ok: true, server: item, servers: store.state.servers });
+});
+
+app.delete('/api/servers/:id', requireAuth, (req, res) => {
+  store.state.servers = (store.state.servers || []).filter((s) => s.id !== req.params.id);
+  store.saveNow();
+  res.json({ ok: true, servers: store.state.servers });
+});
+
+// ---- Chat Routes ----
+app.post('/api/chat', requireAuth, requireControl, async (req, res) => {
+  try {
+    const reply = await enqueueOp('chat', () =>
+      handleChatInput(req.body?.text, { newTab: req.body?.newTab })
+    );
     res.json({ ok: true, reply });
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -787,11 +1042,13 @@ app.get('/api/tabs', requireAuth, async (req, res) => {
   res.json({ tabs, sessions: store.state.sessions });
 });
 
-app.post('/api/tabs/open', requireAuth, async (req, res) => {
+app.post('/api/tabs/open', requireAuth, requireControl, async (req, res) => {
   try {
-    const result = await browser.openUrl(req.body?.url || 'https://www.google.com', {
-      newTab: req.body?.newTab ?? true,
-    });
+    const result = await enqueueOp('tab:open', () =>
+      browser.openUrl(req.body?.url || 'https://www.google.com', {
+        newTab: req.body?.newTab ?? true,
+      })
+    );
     schedulePostActionRoverSnaps();
     res.json({ ok: true, ...result });
   } catch (err) {
@@ -799,10 +1056,12 @@ app.post('/api/tabs/open', requireAuth, async (req, res) => {
   }
 });
 
-app.post('/api/tabs/:id/activate', requireAuth, async (req, res) => {
+app.post('/api/tabs/:id/activate', requireAuth, requireControl, async (req, res) => {
   try {
-    await browser.cdp.activateTab(req.params.id);
-    const tabs = await browser.syncTabs();
+    const tabs = await enqueueOp('tab:activate', async () => {
+      await browser.cdp.activateTab(req.params.id);
+      return browser.syncTabs();
+    });
     schedulePostActionRoverSnaps();
     res.json({ ok: true, tabs });
   } catch (err) {
@@ -810,12 +1069,15 @@ app.post('/api/tabs/:id/activate', requireAuth, async (req, res) => {
   }
 });
 
-app.post('/api/tabs/:id/navigate', requireAuth, async (req, res) => {
+app.post('/api/tabs/:id/navigate', requireAuth, requireControl, async (req, res) => {
   try {
     const url = browser.normalizeUrl(req.body?.url) || req.body?.url;
-    await browser.cdp.activateTab(req.params.id);
-    const info = await browser.cdp.navigateTab(req.params.id, url);
-    const tabs = await browser.syncTabs();
+    const { info, tabs } = await enqueueOp('tab:navigate', async () => {
+      await browser.cdp.activateTab(req.params.id);
+      const navInfo = await browser.cdp.navigateTab(req.params.id, url);
+      const synced = await browser.syncTabs();
+      return { info: navInfo, tabs: synced };
+    });
     schedulePostActionRoverSnaps();
     res.json({ ok: true, info, tabs });
   } catch (err) {
@@ -823,9 +1085,11 @@ app.post('/api/tabs/:id/navigate', requireAuth, async (req, res) => {
   }
 });
 
-app.post('/api/tabs/:id/reload', requireAuth, async (req, res) => {
+app.post('/api/tabs/:id/reload', requireAuth, requireControl, async (req, res) => {
   try {
-    await browser.cdp.reloadTab(req.params.id, Boolean(req.body?.ignoreCache));
+    await enqueueOp('tab:reload', () =>
+      browser.cdp.reloadTab(req.params.id, Boolean(req.body?.ignoreCache))
+    );
     schedulePostActionRoverSnaps();
     res.json({ ok: true });
   } catch (err) {
@@ -833,10 +1097,10 @@ app.post('/api/tabs/:id/reload', requireAuth, async (req, res) => {
   }
 });
 
-app.post('/api/tabs/:id/history', requireAuth, async (req, res) => {
+app.post('/api/tabs/:id/history', requireAuth, requireControl, async (req, res) => {
   try {
     const delta = Number(req.body?.delta) || -1;
-    await browser.cdp.navigateHistory(req.params.id, delta);
+    await enqueueOp('tab:history', () => browser.cdp.navigateHistory(req.params.id, delta));
     setTimeout(() => browser.syncTabs().catch(() => {}), 800);
     schedulePostActionRoverSnaps();
     res.json({ ok: true });
@@ -845,9 +1109,11 @@ app.post('/api/tabs/:id/history', requireAuth, async (req, res) => {
   }
 });
 
-app.post('/api/tabs/:id/scroll', requireAuth, async (req, res) => {
+app.post('/api/tabs/:id/scroll', requireAuth, requireControl, async (req, res) => {
   try {
-    await browser.cdp.scrollTab(req.params.id, Number(req.body?.deltaY) || 600);
+    await enqueueOp('tab:scroll', () =>
+      browser.cdp.scrollTab(req.params.id, Number(req.body?.deltaY) || 600)
+    );
     schedulePostActionRoverSnaps();
     res.json({ ok: true });
   } catch (err) {
@@ -855,27 +1121,31 @@ app.post('/api/tabs/:id/scroll', requireAuth, async (req, res) => {
   }
 });
 
-app.post('/api/tabs/close-all', requireAuth, async (req, res) => {
+app.post('/api/tabs/close-all', requireAuth, requireControl, async (req, res) => {
   try {
-    const result = await browser.closeAllTabs();
+    const result = await enqueueOp('tab:closeAll', () => browser.closeAllTabs());
     res.json({ ok: true, ...result });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.delete('/api/tabs/:id', requireAuth, async (req, res) => {
+app.delete('/api/tabs/:id', requireAuth, requireControl, async (req, res) => {
   try {
-    const result = await browser.closeSessionOrTab({ targetId: req.params.id });
+    const result = await enqueueOp('tab:close', () =>
+      browser.closeSessionOrTab({ targetId: req.params.id })
+    );
     res.json({ ok: true, ...result });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.post('/api/sessions/:id/reopen', requireAuth, async (req, res) => {
+app.post('/api/sessions/:id/reopen', requireAuth, requireControl, async (req, res) => {
   try {
-    const { session, reused } = await browser.reopenSession(req.params.id);
+    const { session, reused } = await enqueueOp('session:reopen', () =>
+      browser.reopenSession(req.params.id)
+    );
     const msg = store.addMessage({
       role: 'assistant',
       type: 'session',
@@ -891,9 +1161,11 @@ app.post('/api/sessions/:id/reopen', requireAuth, async (req, res) => {
   }
 });
 
-app.post('/api/sessions/:id/close', requireAuth, async (req, res) => {
+app.post('/api/sessions/:id/close', requireAuth, requireControl, async (req, res) => {
   try {
-    const result = await browser.closeSessionOrTab({ sessionId: req.params.id });
+    const result = await enqueueOp('session:close', () =>
+      browser.closeSessionOrTab({ sessionId: req.params.id })
+    );
     res.json({ ok: true, ...result });
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -934,9 +1206,13 @@ app.post('/api/capture/screenshot', requireAuth, async (req, res) => {
   }
 });
 
-app.post('/api/browser/input', requireAuth, async (req, res) => {
+app.post('/api/browser/input', requireAuth, requireControl, async (req, res) => {
   try {
-    await browser.dispatchUnifiedInput(req.body?.action);
+    await enqueueOp(
+      `input:${req.body?.action?.kind || 'event'}`,
+      () => browser.dispatchUnifiedInput(req.body?.action),
+      { retries: 1, timeoutMs: 8000 }
+    );
     schedulePostActionRoverSnaps();
     res.json({ ok: true });
   } catch (err) {
@@ -1177,10 +1453,12 @@ async function start() {
 async function gracefulStop(sig) {
   console.log(`[MyBrowserPortal] Received ${sig}, shutting down cleanly...`);
   scheduler.shutdown();
+  controlLock.shutdown();
   if (mediaService.recording) {
     await mediaService.stopRecording();
   }
   store.saveNow();
+  await profileManager.shutdownAll();
   await browser.shutdown();
   process.exit(0);
 }

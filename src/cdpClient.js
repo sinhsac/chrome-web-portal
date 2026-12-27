@@ -207,6 +207,7 @@ class CDPClient extends EventEmitter {
     this.recordingLockTargetId = null; // Holds Focus Emulation & freezes background tabs during MP4 recording!
 
     this.recentlyClosed = new Map(); // targetId -> expireTimestampMs
+    this.tabStates = new Map(); // targetId -> { loadState, hung, crashed, errorText, lastResponsiveAt }
     this.stats = {
       connected: false,
       reconnects: 0,
@@ -288,16 +289,145 @@ class CDPClient extends EventEmitter {
     for (const c of this.pool.values()) {
       if (c.isOpen()) openSockets++;
     }
+    let loadingTabs = 0;
+    let hungTabs = 0;
+    let errorTabs = 0;
+    for (const st of this.tabStates.values()) {
+      if (st.loadState === 'loading') loadingTabs++;
+      if (st.hung) hungTabs++;
+      if (st.crashed || st.loadState === 'error') errorTabs++;
+    }
     return {
       connected: this.stats.connected,
       host: `${this.activeHost}:${this.port}`,
       pooledSockets: openSockets,
       recordingLocked: Boolean(this.recordingLockTargetId),
+      loadingTabs,
+      hungTabs,
+      errorTabs,
       reconnects: this.stats.reconnects,
       retries: this.stats.retries,
       lastOkAt: this.stats.lastOkAt,
       lastError: this.stats.lastError,
     };
+  }
+
+  _ensureTabState(targetId) {
+    let st = this.tabStates.get(targetId);
+    if (!st) {
+      st = {
+        loadState: 'complete',
+        hung: false,
+        crashed: false,
+        errorText: null,
+        lastResponsiveAt: Date.now(),
+      };
+      this.tabStates.set(targetId, st);
+    }
+    return st;
+  }
+
+  _bindPageHealthEvents(conn, targetId) {
+    if (conn._healthEventsBound) return;
+    conn._healthEventsBound = true;
+
+    conn.on('Page.frameStartedLoading', () => {
+      const st = this._ensureTabState(targetId);
+      st.loadState = 'loading';
+      st.errorText = null;
+      this.emit('tabStateChanged', targetId, st);
+    });
+
+    conn.on('Page.domContentEventFired', () => {
+      const st = this._ensureTabState(targetId);
+      if (st.loadState !== 'complete') {
+        st.loadState = 'interactive';
+      }
+      st.hung = false;
+      st.lastResponsiveAt = Date.now();
+      this.emit('tabStateChanged', targetId, st);
+    });
+
+    conn.on('Page.loadEventFired', () => {
+      const st = this._ensureTabState(targetId);
+      st.loadState = 'complete';
+      st.hung = false;
+      st.crashed = false;
+      st.lastResponsiveAt = Date.now();
+      this.emit('tabStateChanged', targetId, st);
+    });
+
+    conn.on('Page.frameNavigated', (params) => {
+      const url = String(params?.frame?.url || '');
+      if (params?.frame?.parentId) return; // main frame only
+      const st = this._ensureTabState(targetId);
+      if (url.startsWith('chrome-error://')) {
+        st.loadState = 'error';
+        st.errorText = 'Lỗi kết nối / không tải được trang';
+      } else {
+        st.errorText = null;
+      }
+      this.emit('tabStateChanged', targetId, st);
+    });
+
+    conn.on('Inspector.targetCrashed', () => {
+      const st = this._ensureTabState(targetId);
+      st.crashed = true;
+      st.hung = false;
+      st.loadState = 'error';
+      st.errorText = 'Tab bị sập (Renderer Crashed)';
+      this.emit('tabStateChanged', targetId, st);
+    });
+  }
+
+  async probeTabHealth(targetId = null, timeoutMs = 1500) {
+    const pages = await this.listPages();
+    const page = targetId
+      ? pages.find((p) => p.id === targetId)
+      : pages.find((p) => p.active) || pages[0];
+    if (!page) return null;
+
+    const st = this._ensureTabState(page.id);
+    if (String(page.url || '').startsWith('chrome-error://')) {
+      st.loadState = 'error';
+      st.errorText = 'Lỗi kết nối / chứng chỉ SSL / DNS';
+      return { targetId: page.id, ...st };
+    }
+
+    try {
+      const conn = await this._getPooledConnection(page, false);
+      const res = await conn.send(
+        'Runtime.evaluate',
+        {
+          expression: '({ readyState: document.readyState, href: location.href })',
+          returnByValue: true,
+        },
+        timeoutMs
+      );
+      const val = res?.result?.value;
+      st.hung = false;
+      st.crashed = false;
+      st.lastResponsiveAt = Date.now();
+      if (val?.readyState) {
+        st.loadState = val.readyState; // 'loading' | 'interactive' | 'complete'
+      }
+      if (val?.href && String(val.href).startsWith('chrome-error://')) {
+        st.loadState = 'error';
+        st.errorText = 'Lỗi kết nối trang web';
+      } else if (st.loadState !== 'error') {
+        st.errorText = null;
+      }
+    } catch (err) {
+      const msg = String(err?.message || '');
+      if (msg.includes('timeout') || msg.includes('Timeout')) {
+        st.hung = true;
+        st.loadState = 'hung';
+        st.errorText = `Trang không phản hồi (>${timeoutMs}ms)`;
+      } else if (msg.includes('closed') || msg.includes('not open')) {
+        st.errorText = 'Mất kết nối CDP với tab';
+      }
+    }
+    return { targetId: page.id, ...st };
   }
 
   async listPages() {
@@ -314,7 +444,7 @@ class CDPClient extends EventEmitter {
         !String(t.url || '').startsWith('devtools://')
     );
 
-    // Prune pooled connections for targets that no longer exist
+    // Prune pooled connections & cached states for targets that no longer exist
     const validIds = new Set(pages.map((p) => p.id));
     for (const [tid, conn] of this.pool.entries()) {
       if (!validIds.has(tid)) {
@@ -322,18 +452,33 @@ class CDPClient extends EventEmitter {
         this.pool.delete(tid);
       }
     }
+    for (const tid of this.tabStates.keys()) {
+      if (!validIds.has(tid)) this.tabStates.delete(tid);
+    }
 
     if (pages.length > 0 && (!this.activeTargetId || !pages.some((p) => p.id === this.activeTargetId))) {
       this.activeTargetId = pages[0].id;
     }
-    return pages.map((p) => ({
-      id: p.id,
-      title: p.title || p.url || 'New Tab',
-      url: p.url || 'about:blank',
-      faviconUrl: p.faviconUrl || null,
-      webSocketDebuggerUrl: p.webSocketDebuggerUrl,
-      active: p.id === this.activeTargetId,
-    }));
+    return pages.map((p) => {
+      const st = this._ensureTabState(p.id);
+      if (String(p.url || '').startsWith('chrome-error://')) {
+        st.loadState = 'error';
+        st.errorText = st.errorText || 'Lỗi kết nối / không tải được trang';
+      }
+      return {
+        id: p.id,
+        title: p.title || p.url || 'New Tab',
+        url: p.url || 'about:blank',
+        faviconUrl: p.faviconUrl || null,
+        webSocketDebuggerUrl: p.webSocketDebuggerUrl,
+        active: p.id === this.activeTargetId,
+        loadState: st.loadState,
+        hung: st.hung,
+        crashed: st.crashed,
+        errorText: st.errorText,
+        lastResponsiveAt: st.lastResponsiveAt,
+      };
+    });
   }
 
   async getActivePage() {
@@ -365,6 +510,8 @@ class CDPClient extends EventEmitter {
       this.pool.set(page.id, existing);
     }
     await existing.connect(5000);
+    this._bindPageHealthEvents(existing, page.id);
+    existing.send('Page.enable', {}, 2000).catch(() => {});
     this._markHealthy();
     return existing;
   }
