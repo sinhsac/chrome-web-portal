@@ -170,10 +170,19 @@ class StateStore {
         created_at TEXT
       );
 
+      CREATE TABLE IF NOT EXISTS video_ocr_index (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        media_id TEXT NOT NULL,
+        time_sec REAL NOT NULL,
+        text TEXT NOT NULL,
+        created_at TEXT
+      );
+
       CREATE INDEX IF NOT EXISTS idx_media_type ON media(type);
       CREATE INDEX IF NOT EXISTS idx_media_created ON media(created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
       CREATE INDEX IF NOT EXISTS idx_sessions_url ON sessions(url);
+      CREATE INDEX IF NOT EXISTS idx_ocr_media_time ON video_ocr_index(media_id, time_sec);
     `);
 
     try {
@@ -196,6 +205,12 @@ class StateStore {
         );
         CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
           id UNINDEXED,
+          text,
+          tokenize='unicode61 remove_diacritics 2'
+        );
+        CREATE VIRTUAL TABLE IF NOT EXISTS video_ocr_fts USING fts5(
+          media_id UNINDEXED,
+          time_sec UNINDEXED,
           text,
           tokenize='unicode61 remove_diacritics 2'
         );
@@ -845,8 +860,89 @@ class StateStore {
     } catch (err) {
       console.warn('[StateStore] Failed unlinking media file:', err.message);
     }
+    this.deleteVideoOcrIndex(mediaId);
     this.saveNow();
     return true;
+  }
+
+  // ---- Per-Video OCR Index (SQLite + FTS5) ----
+  replaceVideoOcrIndex(mediaId, entries = []) {
+    const now = new Date().toISOString();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('DELETE FROM video_ocr_index WHERE media_id = ?').run(mediaId);
+      if (this.ftsEnabled) {
+        this.db.prepare('DELETE FROM video_ocr_fts WHERE media_id = ?').run(mediaId);
+      }
+      const ins = this.db.prepare(
+        'INSERT INTO video_ocr_index (media_id, time_sec, text, created_at) VALUES (?, ?, ?, ?)'
+      );
+      const insFts = this.ftsEnabled
+        ? this.db.prepare('INSERT INTO video_ocr_fts (media_id, time_sec, text) VALUES (?, ?, ?)')
+        : null;
+      for (const e of entries) {
+        const t = Number(e.timeSec) || 0;
+        const txt = String(e.text || '').trim();
+        if (!txt) continue;
+        ins.run(mediaId, t, txt, now);
+        if (insFts) insFts.run(mediaId, t, txt);
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {}
+      throw err;
+    }
+    return this.getVideoOcrIndex(mediaId);
+  }
+
+  getVideoOcrIndex(mediaId) {
+    return this.db
+      .prepare('SELECT time_sec AS timeSec, text, created_at AS createdAt FROM video_ocr_index WHERE media_id = ? ORDER BY time_sec ASC')
+      .all(mediaId);
+  }
+
+  searchVideoOcr(mediaId, query, limit = 120) {
+    const q = String(query || '').trim();
+    if (!q) return this.getVideoOcrIndex(mediaId).slice(0, limit);
+
+    if (this.ftsEnabled) {
+      const ftsQ = this._toFtsQuery(q);
+      if (ftsQ) {
+        try {
+          return this.db
+            .prepare(
+              `SELECT time_sec AS timeSec, text
+               FROM video_ocr_fts
+               WHERE media_id = ? AND video_ocr_fts MATCH ?
+               ORDER BY time_sec ASC
+               LIMIT ?`
+            )
+            .all(mediaId, ftsQ, limit);
+        } catch {}
+      }
+    }
+
+    const like = `%${q}%`;
+    return this.db
+      .prepare(
+        `SELECT time_sec AS timeSec, text
+         FROM video_ocr_index
+         WHERE media_id = ? AND text LIKE ?
+         ORDER BY time_sec ASC
+         LIMIT ?`
+      )
+      .all(mediaId, like, limit);
+  }
+
+  deleteVideoOcrIndex(mediaId) {
+    try {
+      this.db.prepare('DELETE FROM video_ocr_index WHERE media_id = ?').run(mediaId);
+      if (this.ftsEnabled) {
+        this.db.prepare('DELETE FROM video_ocr_fts WHERE media_id = ?').run(mediaId);
+      }
+    } catch {}
   }
 
   enforceRetention() {

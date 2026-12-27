@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=20261227-set1" />
+  <link rel="stylesheet" href="/styles.css?v=20261227-ocr1" />
 </head>
 <body>
   <!-- Optional PIN Auth Overlay -->
@@ -464,6 +464,7 @@
                     </div>
 
                     <div class="yt-action-pills">
+                      <button type="button" id="detailOpenStudioBtn" class="yt-pill-action hidden">✂️ Cắt &amp; OCR</button>
                       <a id="detailDownloadBtn" class="yt-pill-action primary" href="#" download>⬇ Tải về</a>
                       <button type="button" id="detailOpenUrlBtn" class="yt-pill-action hidden">🌐 URL gốc</button>
                       <button type="button" id="detailDeleteBtn" class="yt-pill-action danger">🗑 Xoá</button>
@@ -487,6 +488,108 @@
                   </label>
                 </div>
                 <div id="detailRelatedList" class="yt-upnext-list"></div>
+              </aside>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 3C: DEDICATED STUDIO CUT & OCR SCREEN (?cut=<id>) -->
+        <section id="view-studio" class="view-panel studio-view">
+          <div class="detail-topbar yt-watch-topbar">
+            <button type="button" id="studioBackBtn" class="yt-back-btn">⬅ <span>Quay lại xem</span></button>
+            <div id="studioTitle" class="studio-topbar-title">Studio Cắt &amp; OCR</div>
+            <span id="studioEngineBadge" class="studio-engine-badge">Tesseract</span>
+          </div>
+
+          <div class="panel-container detail-scroll">
+            <div class="studio-layout">
+              <!-- Left: Video Preview + Range Timeline + Lossless Trim -->
+              <div class="studio-primary">
+                <div class="studio-player-box">
+                  <video id="studioVideo" controls playsinline preload="metadata"></video>
+                </div>
+
+                <div class="card studio-timeline-card">
+                  <div class="studio-time-row">
+                    <span id="studioCurTime" class="studio-cur-time">00:00 / 00:00</span>
+                    <span id="studioTrimSummary" class="studio-trim-summary">Cắt: 00:00 → 00:00</span>
+                  </div>
+                  <div id="studioTimelineBar" class="studio-timeline-bar" title="Bấm để tua video">
+                    <div id="studioRangeFill" class="studio-range-fill"></div>
+                    <div id="studioTimelineMarkers" class="studio-timeline-markers"></div>
+                    <div id="studioPlayhead" class="studio-playhead"></div>
+                  </div>
+                  <div class="studio-quick-btns">
+                    <button type="button" id="studioSetStartNowBtn" class="btn btn-tonal">⌈ Đặt đầu tại đây</button>
+                    <button type="button" id="studioSetEndNowBtn" class="btn btn-tonal">⌉ Đặt cuối tại đây</button>
+                    <button type="button" id="studioAdd10Btn" class="mini-btn">+10s cuối</button>
+                    <button type="button" id="studioAdd20Btn" class="mini-btn">+20s cuối</button>
+                    <button type="button" id="studioResetRangeBtn" class="mini-btn">Đặt lại</button>
+                  </div>
+
+                  <div class="form-grid-2" style="margin-top:10px">
+                    <div>
+                      <label>Điểm đầu (mm:ss hoặc giây)</label>
+                      <input type="text" id="studioStartInput" value="00:00" />
+                    </div>
+                    <div>
+                      <label>Điểm cuối (mm:ss hoặc giây)</label>
+                      <input type="text" id="studioEndInput" value="00:00" />
+                    </div>
+                  </div>
+
+                  <div class="form-row" style="margin-top:8px">
+                    <label>Tên clip sau khi cắt</label>
+                    <input type="text" id="studioOutTitle" placeholder="Tên video cắt..." />
+                  </div>
+
+                  <label class="checkbox-line" style="margin:6px 0">
+                    <input type="checkbox" id="studioDeleteOrig" />
+                    <span>Xoá file gốc sau khi cắt (mặc định giữ nguyên bản gốc cho an toàn)</span>
+                  </label>
+
+                  <button type="button" id="studioTrimBtn" class="btn btn-primary w-full">✂️ Cắt MP4 (Lossless -c copy)</button>
+                  <div id="studioTrimResult" class="studio-trim-result hidden"></div>
+                </div>
+              </div>
+
+              <!-- Right: On-Demand OCR Indexing & SQLite FTS5 Search -->
+              <aside class="studio-secondary">
+                <div class="card studio-ocr-card">
+                  <div class="section-title-row">
+                    <h3>🔎 Mục lục chữ (OCR) <span id="studioOcrCount" class="pill-count">0</span></h3>
+                    <button type="button" id="studioClearOcrBtn" class="mini-btn danger" title="Xoá index OCR của video này">Xoá index</button>
+                  </div>
+
+                  <div id="studioTesseractWarn" class="studio-warn hidden">
+                    <div><b>Chưa cài Tesseract OCR trên máy chủ.</b> (Chế độ cắt video lossless vẫn hoạt động bình thường!)</div>
+                    <div class="studio-install-row">
+                      <code id="studioInstallCmd">sudo apt install -y tesseract-ocr tesseract-ocr-vie tesseract-ocr-eng</code>
+                      <button type="button" id="studioCopyInstallBtn" class="mini-btn">Copy</button>
+                    </div>
+                  </div>
+
+                  <div class="studio-ocr-controls">
+                    <select id="studioIntervalSel" title="Khoảng cách giữa các khung hình OCR">
+                      <option value="5">Mỗi 5s</option>
+                      <option value="10">Mỗi 10s</option>
+                      <option value="15" selected>Mỗi 15s</option>
+                      <option value="20">Mỗi 20s</option>
+                      <option value="30">Mỗi 30s</option>
+                    </select>
+                    <button type="button" id="studioStartIndexBtn" class="btn btn-primary" style="flex:1">🔎 Index chữ (OCR)</button>
+                    <button type="button" id="studioCancelIndexBtn" class="btn btn-tonal hidden" style="color:var(--red)">⏹ Huỷ</button>
+                  </div>
+
+                  <div id="studioJobWrap" class="studio-job-wrap hidden">
+                    <div class="progress-bar"><div id="studioJobBar" class="progress-fill" style="width:0%"></div></div>
+                    <div id="studioJobText" class="muted-xs"></div>
+                  </div>
+
+                  <input type="search" id="studioSearchInput" class="studio-search" placeholder="Tìm chữ trong video (không dấu)..." />
+
+                  <div id="studioOcrList" class="studio-ocr-list"></div>
+                </div>
               </aside>
             </div>
           </div>
@@ -810,6 +913,7 @@
 
   <div id="toastContainer" class="toast-container"></div>
   <script src="/ytPlayer.js?v=20261227-yt2"></script>
-  <script src="/app.js?v=20261227-set1"></script>
+  <script src="/studio.js?v=20261227-ocr1"></script>
+  <script src="/app.js?v=20261227-ocr1"></script>
 </body>
 </html>

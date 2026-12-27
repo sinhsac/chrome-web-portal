@@ -427,14 +427,37 @@
     }
   }
 
+  function openStudio(mediaId, { pushUrl = true } = {}) {
+    const item = state.media.find((m) => m.id === mediaId);
+    if (!item || (item.type !== 'video' && item.type !== 'timelapse')) return;
+    if (pushUrl) {
+      const url = new URL(location.href);
+      url.searchParams.delete('media');
+      url.searchParams.set('cut', item.id);
+      history.pushState(null, '', url.pathname + url.search);
+    }
+    switchView('studio');
+    window.StudioCutOcr?.open(item);
+  }
+
   function switchView(viewName, { fromHistory = false } = {}) {
     if (state.currentView === 'media-detail' && viewName !== 'media-detail') {
       stopDetailPlayer();
       state.activeMediaId = null;
-      if (!fromHistory) {
+      if (!fromHistory && viewName !== 'studio') {
         const url = new URL(location.href);
         if (url.searchParams.has('media')) {
           url.searchParams.delete('media');
+          history.pushState(null, '', url.pathname + url.search);
+        }
+      }
+    }
+    if (state.currentView === 'studio' && viewName !== 'studio') {
+      window.StudioCutOcr?.close();
+      if (!fromHistory) {
+        const url = new URL(location.href);
+        if (url.searchParams.has('cut')) {
+          url.searchParams.delete('cut');
           history.pushState(null, '', url.pathname + url.search);
         }
       }
@@ -445,7 +468,7 @@
       $('workspaceGrid').classList.remove('split-live');
       $('splitViewBtn').classList.remove('active');
     }
-    const navTarget = viewName === 'media-detail' ? 'gallery' : viewName;
+    const navTarget = viewName === 'media-detail' || viewName === 'studio' ? 'gallery' : viewName;
     document.querySelectorAll('.nav-tab, .mob-nav-item').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.view === navTarget);
     });
@@ -1407,6 +1430,13 @@
     $('detailDownloadBtn').href = dlSrc;
     $('detailDownloadBtn').setAttribute('download', item.filename);
 
+    const studioBtn = $('detailOpenStudioBtn');
+    if (studioBtn) {
+      const canCut = item.type === 'video' || item.type === 'timelapse';
+      studioBtn.classList.toggle('hidden', !canCut);
+      studioBtn.dataset.mediaId = item.id;
+    }
+
     const openUrlBtn = $('detailOpenUrlBtn');
     if (item.url) {
       openUrlBtn.classList.remove('hidden');
@@ -2324,9 +2354,13 @@
       renderSettingsForm();
       connectWs();
 
-      // Restore dedicated Media Detail Page if user refreshed or opened a direct ?media=<id> link
-      const mid = new URLSearchParams(location.search).get('media');
-      if (mid && state.media.some((x) => x.id === mid)) {
+      // Restore dedicated Media Detail or Studio Cut & OCR Page if user refreshed or opened a direct link
+      const params = new URLSearchParams(location.search);
+      const cutId = params.get('cut');
+      const mid = params.get('media');
+      if (cutId && state.media.some((x) => x.id === cutId)) {
+        openStudio(cutId, { pushUrl: false });
+      } else if (mid && state.media.some((x) => x.id === mid)) {
         openMediaViewer(mid, { pushUrl: false });
       }
     } catch (err) {
@@ -3114,6 +3148,28 @@
       toast('✅ Đã lưu cấu hình hệ thống!');
     });
 
+    // Dedicated Studio Cut & OCR screen init & button
+    window.StudioCutOcr?.init({
+      api,
+      toast,
+      escapeHtml,
+      onMediaUpdated: (allMedia, storage) => {
+        if (Array.isArray(allMedia)) state.media = allMedia;
+        if (storage) state.storage = storage;
+        renderGallery();
+        renderStorage();
+      },
+      onOpenWatch: (id) => openMediaViewer(id),
+      onBack: (id) => {
+        if (id && state.media.some((m) => m.id === id)) openMediaViewer(id);
+        else switchView('gallery');
+      },
+    });
+    $('detailOpenStudioBtn')?.addEventListener('click', () => {
+      const id = $('detailOpenStudioBtn').dataset.mediaId || state.activeMediaId;
+      if (id) openStudio(id);
+    });
+
     // Dedicated Media Detail Page controls & browser Back/Forward history
     $('detailBackBtn')?.addEventListener('click', () => switchView('gallery'));
     $('detailPrevBtn')?.addEventListener('click', () => {
@@ -3140,12 +3196,18 @@
       switchView('gallery');
     });
     window.addEventListener('popstate', () => {
-      const mid = new URLSearchParams(location.search).get('media');
+      const params = new URLSearchParams(location.search);
+      const cutId = params.get('cut');
+      const mid = params.get('media');
+      if (cutId && state.media.some((x) => x.id === cutId)) {
+        openStudio(cutId, { pushUrl: false });
+        return;
+      }
       if (mid && state.media.some((x) => x.id === mid)) {
         openMediaViewer(mid, { pushUrl: false });
         return;
       }
-      if (state.currentView === 'media-detail') {
+      if (state.currentView === 'media-detail' || state.currentView === 'studio') {
         switchView('gallery', { fromHistory: true });
       }
     });

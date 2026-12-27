@@ -16,6 +16,7 @@ const { SchedulerService } = require('./src/schedulerService');
 const { MissionService } = require('./src/missionService');
 const { ControlLock } = require('./src/controlLock');
 const { ProfileManager } = require('./src/profileManager');
+const { OcrService } = require('./src/ocrService');
 
 const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT) || 3456;
@@ -47,6 +48,7 @@ const controlLock = new ControlLock({ idleTimeoutSec: 180, disconnectGraceSec: 1
 const mediaService = new MediaService(store, browser);
 const scheduler = new SchedulerService(store, browser, mediaService);
 const missionService = new MissionService(store, browser, mediaService);
+const ocrService = new OcrService({ dataDir: DATA_DIR, stateStore: store });
 
 const app = express();
 const server = http.createServer(app);
@@ -1448,6 +1450,68 @@ app.get('/api/search', requireAuth, (req, res) => {
 
 app.get('/api/system/db', requireAuth, (req, res) => {
   res.json(store.getDbStats());
+});
+
+// ---- Studio OCR Indexing & Lossless Video Trim Routes ----
+app.get('/api/ocr/status', requireAuth, (_req, res) => {
+  res.json(ocrService.getCapabilities());
+});
+
+app.get('/api/media/:id/ocr', requireAuth, (req, res) => {
+  const q = String(req.query.q || '').trim();
+  const mediaId = req.params.id;
+  const entries = q ? store.searchVideoOcr(mediaId, q, 200) : store.getVideoOcrIndex(mediaId);
+  res.json({
+    mediaId,
+    query: q,
+    fts5: store.ftsEnabled,
+    capabilities: ocrService.getCapabilities(),
+    job: ocrService.getJobStatus(mediaId),
+    entries,
+  });
+});
+
+app.post('/api/media/:id/ocr/index', requireAuth, (req, res) => {
+  try {
+    const { intervalSec, lang, roi } = req.body || {};
+    const job = ocrService.startIndexJob(req.params.id, { intervalSec, lang, roi });
+    res.json({ ok: true, job });
+  } catch (err) {
+    res.status(err.status || 500).json({
+      error: err.message || 'Không thể bắt đầu index OCR',
+      installCommand: err.installCommand || null,
+    });
+  }
+});
+
+app.post('/api/media/:id/ocr/cancel', requireAuth, (req, res) => {
+  const job = ocrService.cancelJob(req.params.id);
+  res.json({ ok: true, job });
+});
+
+app.delete('/api/media/:id/ocr', requireAuth, (req, res) => {
+  store.deleteVideoOcrIndex(req.params.id);
+  res.json({ ok: true });
+});
+
+app.post('/api/media/:id/trim', requireAuth, async (req, res) => {
+  try {
+    const { startSec, endSec, title, deleteOriginal } = req.body || {};
+    const created = await ocrService.trimVideo(req.params.id, {
+      startSec,
+      endSec,
+      title,
+      deleteOriginal: Boolean(deleteOriginal),
+    });
+    res.json({
+      ok: true,
+      media: created,
+      allMedia: store.state.media,
+      storage: store.getStorageStats(),
+    });
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message || 'Cắt video thất bại' });
+  }
 });
 
 app.delete('/api/media/:id', requireAuth, (req, res) => {
