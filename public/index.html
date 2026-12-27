@@ -1,18 +1,18 @@
 <!DOCTYPE html>
-<html lang="vi" data-theme="dark">
+<html lang="vi" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#0b0f17" />
+  <meta name="theme-color" content="#ffffff" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="MyBrowser" />
   <meta name="format-detection" content="telephone=no" />
   <title>MyBrowser Portal — Điều khiển Chrome &amp; Quay/Chụp từ xa</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=20261227-r10" />
+  <link rel="stylesheet" href="/styles.css?v=20261227-yt1" />
 </head>
 <body>
   <!-- Optional PIN Auth Overlay -->
@@ -436,39 +436,57 @@
           </div>
         </section>
 
-        <!-- VIEW 3B: DEDICATED FULL-PAGE MEDIA DETAIL & CINEMA PLAYER (replaces popup modal) -->
-        <section id="view-media-detail" class="view-panel">
-          <div class="detail-topbar">
-            <button type="button" id="detailBackBtn" class="btn btn-tonal">⬅ Quay lại Thư viện</button>
+        <!-- VIEW 3B: YOUTUBE-STYLE WATCH PAGE (dedicated ?media=<id> detail page) -->
+        <section id="view-media-detail" class="view-panel yt-watch-view">
+          <div class="detail-topbar yt-watch-topbar">
+            <button type="button" id="detailBackBtn" class="yt-back-btn">⬅ <span>Thư viện</span></button>
             <div class="detail-nav-btns">
-              <button type="button" id="detailPrevBtn" class="mini-btn" title="Mục trước">⏮ Trước</button>
-              <button type="button" id="detailNextBtn" class="mini-btn" title="Mục tiếp theo">Tiếp ⏭</button>
+              <button type="button" id="detailPrevBtn" class="yt-chip-btn" title="Video trước">⏮ Trước</button>
+              <button type="button" id="detailNextBtn" class="yt-chip-btn" title="Video tiếp theo">Tiếp ⏭</button>
             </div>
           </div>
 
           <div class="panel-container detail-scroll">
-            <div class="detail-layout">
-              <div class="detail-main">
-                <div id="detailStage" class="detail-stage"></div>
+            <div id="detailLayout" class="yt-watch-layout">
+              <div class="yt-watch-primary">
+                <div id="detailStage" class="yt-player-stage"></div>
 
-                <div class="detail-info-card">
-                  <div class="detail-title-row">
-                    <h2 id="detailTitle">Chi tiết Video</h2>
-                    <span id="detailTypeBadge" class="status-badge open">VIDEO MP4</span>
+                <div class="yt-watch-meta">
+                  <h1 id="detailTitle" class="yt-watch-title">Chi tiết Video</h1>
+
+                  <div class="yt-watch-channel-row">
+                    <div class="yt-channel-info">
+                      <div id="detailAvatar" class="yt-avatar">M</div>
+                      <div>
+                        <div id="detailDomainName" class="yt-channel-name">MyBrowser</div>
+                        <div id="detailSubStats" class="yt-channel-sub"></div>
+                      </div>
+                    </div>
+
+                    <div class="yt-action-pills">
+                      <a id="detailDownloadBtn" class="yt-pill-action primary" href="#" download>⬇ Tải về</a>
+                      <button type="button" id="detailOpenUrlBtn" class="yt-pill-action hidden">🌐 URL gốc</button>
+                      <button type="button" id="detailDeleteBtn" class="yt-pill-action danger">🗑 Xoá</button>
+                    </div>
                   </div>
-                  <div id="detailMetaPills" class="detail-meta-pills"></div>
-                  <div id="detailFilename" class="muted-xs" style="word-break:break-all"></div>
-                  <div class="detail-actions-row">
-                    <a id="detailDownloadBtn" class="btn btn-primary" href="#" download>⬇ Tải về máy</a>
-                    <button type="button" id="detailOpenUrlBtn" class="btn btn-tonal hidden">🌐 Mở URL gốc</button>
-                    <button type="button" id="detailDeleteBtn" class="btn btn-ghost" style="color:var(--red);border-color:var(--red-soft)">🗑 Xoá file</button>
+
+                  <div class="yt-desc-box">
+                    <div id="detailMetaPills" class="detail-meta-pills"></div>
+                    <div id="detailFilename" class="yt-desc-path"></div>
+                    <span id="detailTypeBadge" class="hidden"></span>
                   </div>
                 </div>
               </div>
 
-              <aside class="detail-related">
-                <div class="detail-related-head">📚 Các mục khác trong Thư viện</div>
-                <div id="detailRelatedList" class="detail-related-list"></div>
+              <aside class="yt-watch-secondary">
+                <div class="yt-upnext-head">
+                  <span>Tiếp theo</span>
+                  <label class="yt-autoplay-toggle" title="Tự phát video tiếp theo khi kết thúc">
+                    <input type="checkbox" id="ytAutoplayNext" checked />
+                    <span>Tự phát</span>
+                  </label>
+                </div>
+                <div id="detailRelatedList" class="yt-upnext-list"></div>
               </aside>
             </div>
           </div>
@@ -753,6 +771,7 @@
   </div>
 
   <div id="toastContainer" class="toast-container"></div>
-  <script src="/app.js?v=20261227-r10"></script>
+  <script src="/ytPlayer.js?v=20261227-yt1"></script>
+  <script src="/app.js?v=20261227-yt1"></script>
 </body>
 </html>

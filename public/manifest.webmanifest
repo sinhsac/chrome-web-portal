@@ -4,8 +4,8 @@
   "description": "Điều khiển Chrome, Click/Login & Quay/Chụp màn hình từ xa qua LAN",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0b0f17",
-  "theme_color": "#0b0f17",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
   "orientation": "any",
   "icons": [
     {

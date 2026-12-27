@@ -23,7 +23,7 @@
 
   const state = {
     token: localStorage.getItem('mybrowser_token') || '',
-    theme: localStorage.getItem('mybrowser_theme') || 'dark',
+    theme: localStorage.getItem('mybrowser_theme_v2') || 'light',
     clientId: getOrCreateClientId(),
     clientName: guessDeviceName(),
     wsConnected: false,
@@ -404,7 +404,15 @@
   }
 
   // ---- View Navigation & Split View ----
+  let activeYtPlayer = null;
+
   function stopDetailPlayer() {
+    if (activeYtPlayer) {
+      try {
+        activeYtPlayer.destroy();
+      } catch {}
+      activeYtPlayer = null;
+    }
     const stage = $('detailStage');
     if (stage) {
       const v = stage.querySelector('video');
@@ -1221,51 +1229,42 @@
     }
 
     const badgeMap = {
-      video: '🎬 VIDEO MP4',
-      timelapse: '🎞️ TIMELAPSE',
-      screenshot: '📸 ẢNH CHỤP',
-      pdf: '📄 PDF',
+      video: 'MP4',
+      timelapse: 'TIMELAPSE',
+      screenshot: 'ẢNH',
+      pdf: 'PDF',
     };
 
+    grid.className = 'media-grid yt-grid';
     grid.innerHTML = filtered
       .map((m) => {
         const src = mediaUrl(m.relPath);
         const thumb = m.thumbRelPath ? mediaUrl(m.thumbRelPath) : src;
+        const avatarLetter = String(m.domain || 'M').replace(/^www\./, '').charAt(0).toUpperCase() || 'M';
         return `
-        <div class="media-card">
-          <div class="media-thumb-wrap" data-act="open-viewer" data-id="${escapeHtml(m.id)}">
+        <article class="yt-card">
+          <div class="yt-thumb-box" data-act="open-viewer" data-id="${escapeHtml(m.id)}">
             ${
               m.type === 'pdf'
-                ? '<div class="pdf-placeholder">📄</div>'
+                ? '<div class="pdf-placeholder" style="color:#fff">📄</div>'
                 : `<img src="${escapeHtml(thumb)}" alt="${escapeHtml(m.title)}" loading="lazy" decoding="async" />`
             }
-            <span class="media-type-badge">${badgeMap[m.type] || m.type}</span>
-            ${
-              m.durationSec
-                ? `<span class="media-dur-badge">${formatDuration(m.durationSec)}</span>`
-                : ''
-            }
+            ${m.type !== 'video' ? `<span class="yt-type-tag">${badgeMap[m.type] || m.type}</span>` : ''}
+            ${m.durationSec ? `<span class="yt-duration">${formatDuration(m.durationSec)}</span>` : ''}
           </div>
-          <div class="media-card-body">
-            <div class="media-card-title" title="${escapeHtml(m.title)}">${escapeHtml(m.title || m.filename)}</div>
-            <div class="media-card-sub">
-              <span>${escapeHtml(m.domain || 'Chrome')}</span>
-              <span>${formatBytes(m.sizeBytes)} · ${formatTime(m.createdAt)}</span>
-            </div>
-            <div class="media-card-actions">
-              <button class="mini-btn" data-act="open-viewer" data-id="${escapeHtml(m.id)}">${
-          m.type === 'video' || m.type === 'timelapse' ? '▶ Phát video' : '🔍 Xem'
-        }</button>
-              <a class="mini-btn" href="${escapeHtml(mediaDownloadUrl(m.relPath))}" download="${escapeHtml(m.filename)}">⬇ Tải</a>
-              ${
-                m.url
-                  ? `<button class="mini-btn" data-act="open-bookmark" data-url="${escapeHtml(m.url)}">🌐 Mở URL</button>`
-                  : ''
-              }
-              <button class="mini-btn danger" data-act="del-media" data-id="${escapeHtml(m.id)}">🗑</button>
+          <div class="yt-card-row">
+            <div class="yt-avatar">${escapeHtml(avatarLetter)}</div>
+            <div class="yt-card-meta">
+              <div class="yt-card-title" data-act="open-viewer" data-id="${escapeHtml(m.id)}" title="${escapeHtml(m.title)}">${escapeHtml(m.title || m.filename)}</div>
+              <div class="yt-card-sub">${escapeHtml(m.domain || 'Chrome')} · ${formatBytes(m.sizeBytes)} · ${formatTime(m.createdAt)}</div>
+              <div class="yt-card-quick">
+                <a class="mini-btn" href="${escapeHtml(mediaDownloadUrl(m.relPath))}" download="${escapeHtml(m.filename)}">⬇ Tải</a>
+                ${m.url ? `<button class="mini-btn" data-act="open-bookmark" data-url="${escapeHtml(m.url)}">🌐 URL</button>` : ''}
+                <button class="mini-btn danger" data-act="del-media" data-id="${escapeHtml(m.id)}">🗑</button>
+              </div>
             </div>
           </div>
-        </div>`;
+        </article>`;
       })
       .join('');
   }
@@ -1391,7 +1390,14 @@
       pdf: '📄 PDF',
     };
 
+    const domainLabel = item.domain || 'MyBrowser';
+    const avatarLetter = domainLabel.replace(/^www\./, '').charAt(0).toUpperCase() || 'M';
     $('detailTitle').textContent = item.title || item.filename;
+    if ($('detailAvatar')) $('detailAvatar').textContent = avatarLetter;
+    if ($('detailDomainName')) $('detailDomainName').textContent = domainLabel;
+    if ($('detailSubStats')) {
+      $('detailSubStats').textContent = `${formatBytes(item.sizeBytes)} · ${formatTime(item.createdAt)}`;
+    }
     $('detailTypeBadge').textContent = typeLabels[item.type] || item.type.toUpperCase();
     $('detailFilename').textContent = item.relPath || item.filename;
     $('detailDownloadBtn').href = dlSrc;
@@ -1409,7 +1415,7 @@
     if (item.durationSec) pills.push(`⏱ ${formatDuration(item.durationSec)}`);
     if (item.width && item.height) pills.push(`📐 ${item.width}×${item.height}`);
     pills.push(`💾 ${formatBytes(item.sizeBytes)}`);
-    if (item.withAudio) pills.push('🔊 Có âm thanh');
+    if (item.withAudio) pills.push('🔊 Âm thanh AAC');
     if (item.domain) pills.push(`🌐 ${item.domain}`);
     pills.push(`🕒 ${formatTime(item.createdAt)}`);
     $('detailMetaPills').innerHTML = pills
@@ -1421,13 +1427,31 @@
     const nextBtn = $('detailNextBtn');
     prevBtn.disabled = idx <= 0;
     nextBtn.disabled = idx >= state.media.length - 1;
-    prevBtn.dataset.targetId = idx > 0 ? state.media[idx - 1].id : '';
-    nextBtn.dataset.targetId = idx < state.media.length - 1 ? state.media[idx + 1].id : '';
+    const prevId = idx > 0 ? state.media[idx - 1].id : '';
+    const nextId = idx < state.media.length - 1 ? state.media[idx + 1].id : '';
+    prevBtn.dataset.targetId = prevId;
+    nextBtn.dataset.targetId = nextId;
 
-    // Render full player stage
+    // Render YouTube-style custom player stage
     const stage = $('detailStage');
     stopDetailPlayer();
-    if (item.type === 'video' || item.type === 'timelapse') {
+    if ((item.type === 'video' || item.type === 'timelapse') && typeof window.createYouTubePlayer === 'function') {
+      activeYtPlayer = window.createYouTubePlayer({
+        container: stage,
+        src,
+        poster,
+        autoplay: true,
+        onNext: nextId ? () => openMediaViewer(nextId) : null,
+        onEnded: () => {
+          if ($('ytAutoplayNext')?.checked && nextId) {
+            openMediaViewer(nextId);
+          }
+        },
+        onToggleTheater: () => {
+          $('detailLayout')?.classList.toggle('theater');
+        },
+      });
+    } else if (item.type === 'video' || item.type === 'timelapse') {
       stage.innerHTML = `<video controls autoplay playsinline preload="auto"${
         poster ? ` poster="${escapeHtml(poster)}"` : ''
       } src="${escapeHtml(src)}"></video>`;
@@ -1437,23 +1461,27 @@
       stage.innerHTML = `<iframe src="${escapeHtml(src)}"></iframe>`;
     }
 
-    // Related items sidebar (up to 16 recent items)
+    // YouTube Up Next sidebar (up to 20 recent items)
     const relList = $('detailRelatedList');
     relList.innerHTML = state.media
-      .slice(0, 16)
+      .slice(0, 20)
       .map((m) => {
         const thumb = m.thumbRelPath ? mediaUrl(m.thumbRelPath) : mediaUrl(m.relPath);
         const isCurrent = m.id === item.id;
         return `
-        <div class="detail-rel-item ${isCurrent ? 'active' : ''}" data-act="open-viewer" data-id="${escapeHtml(m.id)}">
-          ${
-            m.type === 'pdf'
-              ? '<div class="detail-rel-thumb" style="display:flex;align-items:center;justify-content:center;font-size:22px">📄</div>'
-              : `<img class="detail-rel-thumb" src="${escapeHtml(thumb)}" alt="" loading="lazy" decoding="async" />`
-          }
-          <div class="detail-rel-info">
-            <div class="detail-rel-title">${escapeHtml(m.title || m.filename)}</div>
-            <div class="muted-xs">${m.durationSec ? `${formatDuration(m.durationSec)} · ` : ''}${formatBytes(m.sizeBytes)}</div>
+        <div class="yt-upnext-item ${isCurrent ? 'active' : ''}" data-act="open-viewer" data-id="${escapeHtml(m.id)}">
+          <div class="yt-upnext-thumb-wrap">
+            ${
+              m.type === 'pdf'
+                ? '<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:24px;color:#fff">📄</div>'
+                : `<img src="${escapeHtml(thumb)}" alt="" loading="lazy" decoding="async" />`
+            }
+            ${m.durationSec ? `<span class="yt-duration">${formatDuration(m.durationSec)}</span>` : ''}
+          </div>
+          <div class="yt-upnext-info">
+            <div class="yt-upnext-title">${escapeHtml(m.title || m.filename)}</div>
+            <div class="yt-upnext-sub">${escapeHtml(m.domain || 'Chrome')}</div>
+            <div class="yt-upnext-sub">${formatBytes(m.sizeBytes)} · ${formatTime(m.createdAt)}</div>
           </div>
         </div>`;
       })
@@ -2506,7 +2534,7 @@
     // Theme toggle
     $('themeToggleBtn').addEventListener('click', () => {
       state.theme = state.theme === 'dark' ? 'light' : 'dark';
-      localStorage.setItem('mybrowser_theme', state.theme);
+      localStorage.setItem('mybrowser_theme_v2', state.theme);
       applyTheme(state.theme);
       $('themeToggleBtn').textContent = state.theme === 'dark' ? '☀️' : '🌙';
     });
