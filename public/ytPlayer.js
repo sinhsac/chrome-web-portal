@@ -55,8 +55,8 @@ window.createYouTubePlayer = function createYouTubePlayer({
           <div class="ytp-left-controls">
             <button type="button" class="ytp-btn" data-ytp="play" title="Phát / Tạm dừng (Space/K)">▶</button>
             ${onNext ? '<button type="button" class="ytp-btn" data-ytp="next" title="Video tiếp theo">⏭</button>' : ''}
-            <button type="button" class="ytp-btn ytp-hide-xs" data-ytp="back10" title="Lùi 10s (←)">-10</button>
-            <button type="button" class="ytp-btn ytp-hide-xs" data-ytp="fwd10" title="Tiến 10s (→)">+10</button>
+            <button type="button" class="ytp-btn" data-ytp="back10" title="Lùi 10s (← / nhấp đúp trái)">↺10</button>
+            <button type="button" class="ytp-btn" data-ytp="fwd10" title="Tiến 10s (→ / nhấp đúp phải)">10↻</button>
             <button type="button" class="ytp-btn" data-ytp="mute" title="Tắt / Bật tiếng (M)">🔊</button>
             <input type="range" class="ytp-volume ytp-hide-xs" min="0" max="1" step="0.05" value="1" aria-label="Âm lượng" />
             <span class="ytp-time"><b data-ytp="cur">0:00</b> / <span data-ytp="dur">0:00</span></span>
@@ -104,7 +104,11 @@ window.createYouTubePlayer = function createYouTubePlayer({
   let hideTimer = null;
   let dragging = false;
   let lastTapTs = 0;
-  let lastTapX = 0;
+  let lastTapSide = null;
+  let singleTapTimer = null;
+  let seekAccumDir = 0;
+  let seekAccumSec = 0;
+  let seekAccumTimer = null;
   let destroyed = false;
 
   const savedVol = Number(localStorage.getItem('mybrowser_yt_vol'));
@@ -137,8 +141,9 @@ window.createYouTubePlayer = function createYouTubePlayer({
     flashEl.classList.add('show');
   }
 
-  function flashSeek(dir) {
+  function flashSeek(dir, labelSec = 10) {
     const el = dir < 0 ? seekLeft : seekRight;
+    el.textContent = dir < 0 ? `↺ ${labelSec}s` : `${labelSec}s ↻`;
     el.classList.remove('show');
     void el.offsetWidth;
     el.classList.add('show');
@@ -197,8 +202,21 @@ window.createYouTubePlayer = function createYouTubePlayer({
 
   function seekBy(delta) {
     if (!video.duration) return;
+    const dir = delta < 0 ? -1 : 1;
+    if (seekAccumDir === dir && seekAccumTimer) {
+      seekAccumSec += Math.abs(delta);
+    } else {
+      seekAccumDir = dir;
+      seekAccumSec = Math.abs(delta);
+    }
+    if (seekAccumTimer) clearTimeout(seekAccumTimer);
+    seekAccumTimer = setTimeout(() => {
+      seekAccumDir = 0;
+      seekAccumSec = 0;
+      seekAccumTimer = null;
+    }, 650);
     video.currentTime = Math.max(0, Math.min(video.duration, (video.currentTime || 0) + delta));
-    flashSeek(delta);
+    flashSeek(delta, seekAccumSec);
     updateProgress();
     showControlsTemporarily();
   }
@@ -227,25 +245,53 @@ window.createYouTubePlayer = function createYouTubePlayer({
     togglePlay();
   });
 
-  // Tap/click video: double-tap left/right = ±10s, single tap = play/pause
+  // Tap/click video: YouTube-style double-tap left/right = ±10s (accumulates +10/+20/+30s without pausing!)
   video.addEventListener('click', (ev) => {
     const now = Date.now();
     const rect = video.getBoundingClientRect();
     const relX = (ev.clientX - rect.left) / (rect.width || 1);
-    if (now - lastTapTs < 290 && Math.abs(ev.clientX - lastTapX) < 120) {
-      if (relX < 0.38) {
-        seekBy(-10);
-      } else if (relX > 0.62) {
-        seekBy(10);
-      } else {
-        togglePlay();
+    const side = relX < 0.38 ? 'left' : relX > 0.62 ? 'right' : 'center';
+
+    // Continue rapid multi-tap seeking right away
+    if (seekAccumDir !== 0 && ((side === 'left' && seekAccumDir < 0) || (side === 'right' && seekAccumDir > 0))) {
+      if (singleTapTimer) {
+        clearTimeout(singleTapTimer);
+        singleTapTimer = null;
       }
-      lastTapTs = 0;
+      seekBy(side === 'left' ? -10 : 10);
+      lastTapTs = now;
+      lastTapSide = side;
       return;
     }
+
+    // Double-tap detected on same side within 340ms
+    if (now - lastTapTs < 340 && lastTapSide === side && side !== 'center') {
+      if (singleTapTimer) {
+        clearTimeout(singleTapTimer);
+        singleTapTimer = null;
+      }
+      seekBy(side === 'left' ? -10 : 10);
+      lastTapTs = 0;
+      lastTapSide = null;
+      return;
+    }
+
+    // Center tap toggles play/pause immediately; side single tap waits briefly so double-tap won't pause
     lastTapTs = now;
-    lastTapX = ev.clientX;
-    togglePlay();
+    lastTapSide = side;
+    if (side === 'center') {
+      if (singleTapTimer) {
+        clearTimeout(singleTapTimer);
+        singleTapTimer = null;
+      }
+      togglePlay();
+    } else {
+      if (singleTapTimer) clearTimeout(singleTapTimer);
+      singleTapTimer = setTimeout(() => {
+        singleTapTimer = null;
+        togglePlay();
+      }, 260);
+    }
   });
 
   root.addEventListener('mousemove', showControlsTemporarily);
@@ -358,6 +404,8 @@ window.createYouTubePlayer = function createYouTubePlayer({
       destroyed = true;
       window.removeEventListener('keydown', onKeyDown);
       if (hideTimer) clearTimeout(hideTimer);
+      if (singleTapTimer) clearTimeout(singleTapTimer);
+      if (seekAccumTimer) clearTimeout(seekAccumTimer);
       try {
         video.pause();
         video.removeAttribute('src');
