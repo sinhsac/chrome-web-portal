@@ -440,6 +440,16 @@
     window.StudioCutOcr?.open(item);
   }
 
+  async function refreshGalleryFromServer() {
+    try {
+      const res = await api('/api/media');
+      if (Array.isArray(res.media)) state.media = res.media;
+      if (res.storage) state.storage = res.storage;
+      renderGallery();
+      renderStorage();
+    } catch {}
+  }
+
   function switchView(viewName, { fromHistory = false } = {}) {
     if (state.currentView === 'media-detail' && viewName !== 'media-detail') {
       stopDetailPlayer();
@@ -487,6 +497,9 @@
     if (viewName === 'schedules') {
       loadDbStats();
       syncSettingsQuickButtons();
+    }
+    if (viewName === 'gallery') {
+      refreshGalleryFromServer();
     }
   }
 
