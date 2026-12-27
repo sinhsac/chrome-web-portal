@@ -800,7 +800,7 @@
     renderRecordingHeader();
   }
 
-  async function startRecordingFlow(customDurationSec = null) {
+  async function startRecordingFlow(customDurationSec = null, splitEverySec = 0) {
     if (state.recBusy) return;
     if (state.recording && state.recording.active) {
       return stopRecordingFlow();
@@ -809,10 +809,14 @@
     renderRecordingHeader();
     try {
       const maxDurationSec =
-        customDurationSec !== null ? customDurationSec : Number($('recDurationSelect').value) || 0;
+        splitEverySec > 0
+          ? 0
+          : customDurationSec !== null
+          ? customDurationSec
+          : Number($('recDurationSelect').value) || 0;
       const res = await api('/api/record/start', {
         method: 'POST',
-        body: { maxDurationSec },
+        body: { maxDurationSec, splitEverySec },
       });
       setRecordingState(res.status || { active: true, elapsedSec: 0 });
       refreshChatSessionBadges();
@@ -820,7 +824,8 @@
       const regMsg = state.recording.region
         ? `vùng ${state.recording.region.width}×${state.recording.region.height}`
         : 'toàn màn hình';
-      toast(`🔴 Đang quay ${regMsg}! Bấm "⏹ DỪNG & LƯU" trên thanh đỏ bất kỳ lúc nào.`);
+      const splitMsg = splitEverySec > 0 ? ` (tự cắt mỗi ${Math.round(splitEverySec / 60)} phút/file)` : '';
+      toast(`🔴 Đang quay ${regMsg}${splitMsg}! Bấm "⏹ DỪNG & LƯU" trên thanh đỏ bất kỳ lúc nào.`);
     } catch (err) {
       if (err.data && err.data.status) {
         setRecordingState(err.data.status);
@@ -886,10 +891,17 @@
         ? Math.max(0, Math.floor((Date.now() - state.recAnchorMs) / 1000))
         : state.recording.elapsedSec || 0;
       const dur = formatDuration(liveElapsedSec);
+      const splitSec = state.recording.splitEverySec || 0;
       const max =
-        state.recording.maxDurationSec > 0 ? `/${formatDuration(state.recording.maxDurationSec)}` : '';
+        splitSec > 0
+          ? `/${Math.round(splitSec / 60)}p #${state.recording.segmentIndex || 1}`
+          : state.recording.maxDurationSec > 0
+          ? `/${formatDuration(state.recording.maxDurationSec)}`
+          : '';
       lbl.textContent = state.recBusy ? 'Đang lưu...' : `⏹ Dừng ${dur}`;
       sel.disabled = true;
+      $('recSplit5Btn')?.classList.add('hidden');
+      $('recSplit10Btn')?.classList.add('hidden');
 
       if (banner) {
         banner.classList.remove('hidden');
@@ -899,13 +911,16 @@
           : 'Full 1920×1080';
         const sizeTxt = state.recording.currentBytes ? ` · ${formatBytes(state.recording.currentBytes)}` : '';
         const rateTxt = state.recording.writeKbps > 0 ? ` (${state.recording.writeKbps} KB/s)` : '';
-        $('recBannerMeta').textContent = `${regTxt}${sizeTxt}${rateTxt}`;
+        const splitTxt = splitSec > 0 ? ` · ↻ Tự cắt ${Math.round(splitSec / 60)}p` : '';
+        $('recBannerMeta').textContent = `${regTxt}${sizeTxt}${rateTxt}${splitTxt}`;
         $('recBannerViewBtn').classList.toggle('hidden', state.currentView === 'live');
       }
     } else {
       btn.classList.remove('recording');
       lbl.textContent = state.recordRegion ? 'Quay Vùng' : 'Quay';
       sel.disabled = false;
+      $('recSplit5Btn')?.classList.remove('hidden');
+      $('recSplit10Btn')?.classList.remove('hidden');
       if (banner) banner.classList.add('hidden');
     }
     renderRegionUi();
@@ -2755,6 +2770,8 @@
       if (state.recording && state.recording.active) stopRecordingFlow();
       else startRecordingFlow();
     });
+    $('recSplit5Btn')?.addEventListener('click', () => startRecordingFlow(0, 300));
+    $('recSplit10Btn')?.addEventListener('click', () => startRecordingFlow(0, 600));
 
     // Global Active Recording Banner buttons
     $('recBannerStopBtn')?.addEventListener('click', () => stopRecordingFlow());

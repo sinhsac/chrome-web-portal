@@ -280,6 +280,9 @@ class MediaService extends EventEmitter {
       startedAt: this.recording.startedAt,
       elapsedSec,
       maxDurationSec: this.recording.maxDurationSec,
+      splitEverySec: this.recording.splitEverySec || 0,
+      segmentIndex: this.recording.segmentIndex || 1,
+      seriesId: this.recording.seriesId || null,
       currentBytes,
       writeKbps,
       region: this.recording.region || null,
@@ -292,10 +295,13 @@ class MediaService extends EventEmitter {
 
   async startRecording({
     maxDurationSec = 0, // 0 = manual stop (unlimited, capped safely at 6 hours)
+    splitEverySec = 0, // >0 = auto-rotate to a new MP4 file every N seconds (e.g., 300=5m, 600=10m)
     fps = null,
     quality = null, // 'ultra' (CRF 17) | 'hq' (CRF 19) | 'standard' (CRF 23)
     withAudio = null,
     region = undefined,
+    _segmentIndex = 1,
+    _seriesId = null,
   } = {}) {
     if (this.recording) {
       throw new Error('Đang có một phiên quay video đang chạy. Hãy bấm Dừng trước khi quay phiên mới.');
@@ -414,6 +420,8 @@ class MediaService extends EventEmitter {
 
     const recId = this.store.genId('rec');
     const safeMaxSec = maxDurationSec > 0 ? Math.min(maxDurationSec, 6 * 3600) : 0;
+    const safeSplitSec = splitEverySec > 0 ? Math.max(30, Math.min(splitEverySec, 3600)) : 0;
+    const seriesId = safeSplitSec > 0 ? _seriesId || this.store.genId('seg') : null;
 
     this.recording = {
       id: recId,
@@ -432,6 +440,10 @@ class MediaService extends EventEmitter {
       startedAt: new Date().toISOString(),
       startedAtMs: Date.now(),
       maxDurationSec: safeMaxSec,
+      splitEverySec: safeSplitSec,
+      segmentIndex: _segmentIndex,
+      seriesId,
+      _autoRotate: false,
       stopping: false,
     };
 
@@ -444,6 +456,20 @@ class MediaService extends EventEmitter {
     this._tickTimer = setInterval(() => {
       this.emit('recordingStatus', this.getRecordingStatus());
     }, 1000);
+
+    if (this._splitTimer) {
+      clearTimeout(this._splitTimer);
+      this._splitTimer = null;
+    }
+
+    if (safeSplitSec > 0) {
+      this._splitTimer = setTimeout(() => {
+        if (this.recording && this.recording.id === recId && !this.recording.stopping && !this.recording.cancelled) {
+          this.recording._autoRotate = true;
+          this.stopRecording().catch(() => {});
+        }
+      }, safeSplitSec * 1000);
+    }
 
     if (safeMaxSec > 0) {
       this._stopTimer = setTimeout(() => {
@@ -523,6 +549,10 @@ class MediaService extends EventEmitter {
       clearTimeout(this._stopTimer);
       this._stopTimer = null;
     }
+    if (this._splitTimer) {
+      clearTimeout(this._splitTimer);
+      this._splitTimer = null;
+    }
 
     // Release CDP Focus Emulation & unfreeze background tabs
     this.browser.cdp.exitRecordingLock().catch(() => {});
@@ -584,6 +614,7 @@ class MediaService extends EventEmitter {
     const probedDuration = await this._probeVideoDuration(rec.absPath);
     const fallbackDuration = Math.max(1, Math.round((Date.now() - rec.startedAtMs) / 1000));
 
+    const segTag = rec.splitEverySec > 0 ? ` · Phần #${rec.segmentIndex}` : '';
     const media = this.store.addMedia({
       type: 'video',
       filename: rec.filename,
@@ -594,7 +625,8 @@ class MediaService extends EventEmitter {
       width: rec.width || this.browser.width,
       height: rec.height || this.browser.height,
       url: rec.url,
-      title: rec.title,
+      title: rec.splitEverySec > 0 ? `${rec.title} (#${rec.segmentIndex})` : rec.title,
+      seriesId: rec.seriesId || null,
       withAudio: rec.withAudio,
     });
 
@@ -604,7 +636,7 @@ class MediaService extends EventEmitter {
       type: 'media',
       text: `🎬 Đã lưu video quay màn hình (**${media.durationSec}s**, ${(stat.size / (1024 * 1024)).toFixed(
         2
-      )} MB${regionTag}${rec.withAudio ? ', có âm thanh' : ''}) — **${rec.title}**`,
+      )} MB${regionTag}${segTag}${rec.withAudio ? ', có âm thanh' : ''}) — **${rec.title}**`,
       media,
     });
 
@@ -612,6 +644,23 @@ class MediaService extends EventEmitter {
     this.emit('chatMessage', msg);
 
     if (rec.resolveStop) rec.resolveStop(media);
+
+    // Seamless auto-rotate to next MP4 segment when splitEverySec triggered
+    if (rec._autoRotate && !rec.cancelled && rec.splitEverySec > 0) {
+      this.startRecording({
+        maxDurationSec: 0,
+        splitEverySec: rec.splitEverySec,
+        fps: rec.fps,
+        quality: rec.quality,
+        withAudio: rec.withAudio,
+        region: rec.region,
+        _segmentIndex: (rec.segmentIndex || 1) + 1,
+        _seriesId: rec.seriesId,
+      }).catch((err) => {
+        console.error('[MediaService] Auto-rotate next segment failed:', err.message);
+      });
+    }
+
     return media;
   }
 

@@ -1346,6 +1346,7 @@ app.post('/api/record/start', requireAuth, async (req, res) => {
     }
     const status = await mediaService.startRecording({
       maxDurationSec: Number(req.body?.maxDurationSec) || 0,
+      splitEverySec: Number(req.body?.splitEverySec) || 0,
       fps: req.body?.fps,
       withAudio: req.body?.withAudio,
       region: req.body?.region,

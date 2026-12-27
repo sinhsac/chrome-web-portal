@@ -383,6 +383,20 @@ select {
   overflow: hidden;
   flex-shrink: 0;
 }
+.rec-split-btn {
+  padding: 7px 8px;
+  font-size: 12px;
+  font-weight: 700;
+  border-radius: 0;
+  border: none;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  white-space: nowrap;
+}
+.rec-split-btn:hover {
+  background: var(--bg-soft);
+}
 .btn-rec {
   border-radius: 0;
   background: transparent;
