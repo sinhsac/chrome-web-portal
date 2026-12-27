@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=20261227-yt1" />
+  <link rel="stylesheet" href="/styles.css?v=20261227-set1" />
 </head>
 <body>
   <!-- Optional PIN Auth Overlay -->
@@ -101,7 +101,7 @@
             <button class="nav-tab active" data-view="chat">💬 Chat &amp; Phiên</button>
             <button class="nav-tab" data-view="live">🖥️ Màn hình Live</button>
             <button class="nav-tab" data-view="gallery">🎬 Thư viện <span id="mediaCountBadge" class="pill-count">0</span></button>
-            <button class="nav-tab" data-view="schedules">🛰️ Nhiệm vụ &amp; Hệ thống <span id="schedCountBadge" class="pill-count hidden">0</span></button>
+            <button class="nav-tab" data-view="schedules">⚙️ Cài đặt <span id="schedCountBadge" class="pill-count hidden">0</span></button>
           </nav>
         </div>
 
@@ -213,7 +213,7 @@
               <button type="button" class="chip" data-cmd="/fullsnap">📜 Toàn trang</button>
               <button type="button" class="chip" data-cmd="/x11snap">🖥️ Cửa sổ X11</button>
               <button type="button" class="chip" data-cmd="/rec 5m">🔴 Quay 5p</button>
-              <button type="button" class="chip" data-act="open-mission-tab">🤖 Giao việc tự hành</button>
+              <button type="button" class="chip" data-act="open-mission-tab">⏱️ Hẹn giờ quay</button>
               <button type="button" class="chip" data-cmd="/stop">⏹️ Dừng quay</button>
               <button type="button" class="chip" data-cmd="/every 30s">⏱️ Định kỳ 30s</button>
               <button type="button" class="chip" data-cmd="/reopen">🔄 Mở lại tab</button>
@@ -492,120 +492,13 @@
           </div>
         </section>
 
-        <!-- VIEW 4: AUTONOMOUS ROVER MISSIONS, PERIODIC SCHEDULES & SYSTEM MANAGEMENT -->
+        <!-- VIEW 4: SETTINGS, SYSTEM, DATABASE & AUTOMATION -->
         <section id="view-schedules" class="view-panel">
           <div class="panel-container two-col-layout">
-            <!-- Left: Autonomous Robot Missions + Periodic Auto-Capture -->
-            <div class="stack-col">
-              <!-- Card 1: Autonomous Rover Video Mission -->
-              <div class="card">
-                <h3>🤖 Giao Nhiệm vụ Quay Tự hành (Mars Rover Mission)</h3>
-                <p class="muted-sm">
-                  Ra lệnh 1 lần: Robot trên máy chủ tự mở URL → chờ tải &amp; bật phát video → tự quay đúng vùng ROI (tự cắt file an toàn) → tự đóng Tab giải phóng RAM khi hoàn tất!
-                </p>
-                <form id="missionForm" class="stack-form">
-                  <div class="form-row">
-                    <label>URL mục tiêu (để trống = quay Tab hiện tại)</label>
-                    <input type="text" id="msnUrl" inputmode="url" autocapitalize="off" placeholder="VD: https://... (hoặc gõ /auto 30m <url> trong Chat)" />
-                  </div>
-                  <div class="form-grid-2">
-                    <div>
-                      <label>Tổng thời lượng quay</label>
-                      <select id="msnDuration">
-                        <option value="300">5 phút</option>
-                        <option value="900" selected>15 phút</option>
-                        <option value="1800">30 phút</option>
-                        <option value="3600">1 giờ</option>
-                        <option value="7200">2 giờ</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label>Tự chia nhỏ file MP4 an toàn</label>
-                      <select id="msnSegment">
-                        <option value="0">1 file duy nhất</option>
-                        <option value="600">Cắt mỗi 10 phút / file</option>
-                        <option value="900" selected>Cắt mỗi 15 phút / file</option>
-                        <option value="1800">Cắt mỗi 30 phút / file</option>
-                      </select>
-                    </div>
-                  </div>
-                  <label class="checkbox-line">
-                    <input type="checkbox" id="msnCloseTab" checked />
-                    <span>Tự động đóng Tab Chrome sau khi hoàn thành nhiệm vụ</span>
-                  </label>
-                  <div style="display:flex;gap:8px;flex-wrap:wrap">
-                    <button type="submit" id="msnStartBtn" class="btn btn-primary" style="flex:1">🛰️ Phát lệnh Tự hành</button>
-                    <button type="button" id="msnStopBtn" class="btn btn-tonal hidden" style="color:var(--red)">⏹ Dừng Nhiệm vụ</button>
-                  </div>
-                </form>
-              </div>
-
-              <!-- Card 2: Periodic Auto-Capture -->
-              <div class="card">
-                <h3>⏱️ Tạo lịch chụp ảnh định kỳ (Chạy ngầm 24/7)</h3>
-              <p class="muted-sm">
-                Tự động mở/giữ URL và chụp ảnh định kỳ lưu vào <code>/media/DATA/mybrowser/screenshots</code> kể cả khi bạn tắt điện thoại/máy khách.
-              </p>
-              <form id="scheduleForm" class="stack-form">
-                <div class="form-row">
-                  <label>URL cần theo dõi (để trống = chụp Tab đang mở)</label>
-                  <input type="text" id="schedUrl" inputmode="url" autocapitalize="off" placeholder="VD: https://vnexpress.net..." />
-                </div>
-                <div class="form-grid-3">
-                  <div>
-                    <label>Chu kỳ chụp</label>
-                    <select id="schedInterval">
-                      <option value="10">Mỗi 10 giây</option>
-                      <option value="30">Mỗi 30 giây</option>
-                      <option value="60" selected>Mỗi 1 phút</option>
-                      <option value="300">Mỗi 5 phút</option>
-                      <option value="900">Mỗi 15 phút</option>
-                      <option value="1800">Mỗi 30 phút</option>
-                      <option value="3600">Mỗi 1 giờ</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label>Chế độ chụp</label>
-                    <select id="schedMode">
-                      <option value="viewport">Khung nhìn Tab</option>
-                      <option value="fullpage">Toàn trang dài</option>
-                      <option value="x11">Toàn màn hình X11</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label>Giới hạn số ảnh (0 = Vô hạn)</label>
-                    <input type="number" id="schedMax" value="0" min="0" />
-                  </div>
-                </div>
-                <label class="checkbox-line">
-                  <input type="checkbox" id="schedReload" />
-                  <span>Tự động tải lại trang (F5) trước mỗi lần chụp</span>
-                </label>
-                <button type="submit" class="btn btn-primary">+ Kích hoạt chụp định kỳ chạy ngầm</button>
-              </form>
-
-              <hr class="divider" />
-              <div class="section-title-row">
-                <h4>Danh sách tác vụ chụp định kỳ</h4>
-                <button id="stopAllSchedBtn" class="mini-btn danger">Dừng tất cả</button>
-              </div>
-              <div id="schedulesList" class="schedules-list"></div>
-              </div>
-            </div>
-
-            <!-- Right: Storage, Chrome Profile & System Settings -->
+            <!-- Left: Settings, Appearance, Storage & Database -->
             <div class="stack-col">
               <div class="card">
-                <h3>💾 Lưu trữ &amp; Trạng thái Hệ thống</h3>
-                <div id="storageSummary" class="storage-box"></div>
-                <div class="sys-actions-row">
-                  <button id="restartChromeBtn" class="btn btn-tonal">🔄 Khởi động lại Chrome (:99)</button>
-                  <button id="clearChatBtn" class="btn btn-ghost">🧹 Xoá lịch sử khung Chat</button>
-                </div>
-              </div>
-
-              <div class="card">
-                <h3>⚙️ Cấu hình Chuyên nghiệp</h3>
+                <h3>⚙️ Cấu hình Quay video, Lưu trữ &amp; Bảo mật</h3>
                 <form id="settingsForm" class="stack-form">
                   <div class="form-grid-2">
                     <div>
@@ -650,6 +543,151 @@
                   <button type="submit" class="btn btn-primary">Lưu cấu hình</button>
                 </form>
               </div>
+
+              <div class="card">
+                <h3>🎨 Giao diện, Profile &amp; Điều khiển từ xa</h3>
+                <div class="settings-quick-grid">
+                  <div class="settings-quick-row">
+                    <div>
+                      <div class="settings-quick-title">Chủ đề giao diện</div>
+                      <div class="muted-xs">Mặc định giao diện sáng phong cách YouTube</div>
+                    </div>
+                    <div class="seg-btns">
+                      <button type="button" id="setThemeLightBtn" class="mini-btn">☀️ Sáng</button>
+                      <button type="button" id="setThemeDarkBtn" class="mini-btn">🌙 Tối</button>
+                    </div>
+                  </div>
+                  <div class="settings-quick-row">
+                    <div>
+                      <div class="settings-quick-title">Chrome Profile &amp; Máy chủ</div>
+                      <div class="muted-xs">Chuyển nhanh giữa các profile độc lập hoặc LAN server khác</div>
+                    </div>
+                    <button type="button" id="setOpenSwitcherBtn" class="btn btn-tonal">🧩 Quản lý</button>
+                  </div>
+                  <div class="settings-quick-row">
+                    <div>
+                      <div class="settings-quick-title">Khoá điều khiển (Control Lock)</div>
+                      <div class="muted-xs">Chỉ 1 thiết bị được điều khiển chuột/phím cùng lúc</div>
+                    </div>
+                    <button type="button" id="setToggleLockBtn" class="btn btn-tonal">🔓 Bật/Tắt</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="card">
+                <h3>💾 Lưu trữ &amp; Bảo trì Chrome</h3>
+                <div id="storageSummary" class="storage-box"></div>
+                <div class="sys-actions-row">
+                  <button id="restartChromeBtn" class="btn btn-tonal">🔄 Khởi động lại Chrome (:99)</button>
+                  <button id="clearChatBtn" class="btn btn-ghost">🧹 Xoá lịch sử khung Chat</button>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="section-title-row">
+                  <h3>🗄️ Cơ sở dữ liệu (SQLite &amp; FTS5)</h3>
+                  <button type="button" id="refreshDbBtn" class="mini-btn">🔄 Làm mới</button>
+                </div>
+                <div id="dbSummary" class="muted-sm">Đang tải thông tin database...</div>
+              </div>
+            </div>
+
+            <!-- Right: Auto-Record & Periodic Auto-Capture -->
+            <div class="stack-col">
+              <!-- Card 1: Scheduled Auto-Record -->
+              <div class="card">
+                <h3>🎬 Hẹn giờ quay video tự động</h3>
+                <p class="muted-sm">
+                  Tự mở URL → chờ tải &amp; phát video → tự quay đúng vùng ROI (tự cắt file MP4 an toàn) → tự đóng Tab giải phóng RAM khi hoàn tất.
+                </p>
+                <form id="missionForm" class="stack-form">
+                  <div class="form-row">
+                    <label>URL mục tiêu (để trống = quay Tab hiện tại)</label>
+                    <input type="text" id="msnUrl" inputmode="url" autocapitalize="off" placeholder="VD: https://... (hoặc gõ /auto 30m <url> trong Chat)" />
+                  </div>
+                  <div class="form-grid-2">
+                    <div>
+                      <label>Tổng thời lượng quay</label>
+                      <select id="msnDuration">
+                        <option value="300">5 phút</option>
+                        <option value="900" selected>15 phút</option>
+                        <option value="1800">30 phút</option>
+                        <option value="3600">1 giờ</option>
+                        <option value="7200">2 giờ</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label>Tự chia nhỏ file MP4 an toàn</label>
+                      <select id="msnSegment">
+                        <option value="0">1 file duy nhất</option>
+                        <option value="600">Cắt mỗi 10 phút / file</option>
+                        <option value="900" selected>Cắt mỗi 15 phút / file</option>
+                        <option value="1800">Cắt mỗi 30 phút / file</option>
+                      </select>
+                    </div>
+                  </div>
+                  <label class="checkbox-line">
+                    <input type="checkbox" id="msnCloseTab" checked />
+                    <span>Tự động đóng Tab Chrome sau khi hoàn thành</span>
+                  </label>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap">
+                    <button type="submit" id="msnStartBtn" class="btn btn-primary" style="flex:1">▶️ Bắt đầu hẹn giờ quay</button>
+                    <button type="button" id="msnStopBtn" class="btn btn-tonal hidden" style="color:var(--red)">⏹ Dừng hẹn giờ</button>
+                  </div>
+                </form>
+              </div>
+
+              <!-- Card 2: Periodic Auto-Capture -->
+              <div class="card">
+                <h3>⏱️ Chụp ảnh định kỳ (Chạy ngầm 24/7)</h3>
+                <p class="muted-sm">
+                  Tự động mở/giữ URL và chụp ảnh định kỳ lưu vào <code>/media/DATA/mybrowser/screenshots</code> kể cả khi bạn tắt điện thoại/máy khách.
+                </p>
+                <form id="scheduleForm" class="stack-form">
+                  <div class="form-row">
+                    <label>URL cần theo dõi (để trống = chụp Tab đang mở)</label>
+                    <input type="text" id="schedUrl" inputmode="url" autocapitalize="off" placeholder="VD: https://vnexpress.net..." />
+                  </div>
+                  <div class="form-grid-3">
+                    <div>
+                      <label>Chu kỳ chụp</label>
+                      <select id="schedInterval">
+                        <option value="10">Mỗi 10 giây</option>
+                        <option value="30">Mỗi 30 giây</option>
+                        <option value="60" selected>Mỗi 1 phút</option>
+                        <option value="300">Mỗi 5 phút</option>
+                        <option value="900">Mỗi 15 phút</option>
+                        <option value="1800">Mỗi 30 phút</option>
+                        <option value="3600">Mỗi 1 giờ</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label>Chế độ chụp</label>
+                      <select id="schedMode">
+                        <option value="viewport">Khung nhìn Tab</option>
+                        <option value="fullpage">Toàn trang dài</option>
+                        <option value="x11">Toàn màn hình X11</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label>Giới hạn số ảnh (0 = Vô hạn)</label>
+                      <input type="number" id="schedMax" value="0" min="0" />
+                    </div>
+                  </div>
+                  <label class="checkbox-line">
+                    <input type="checkbox" id="schedReload" />
+                    <span>Tự động tải lại trang (F5) trước mỗi lần chụp</span>
+                  </label>
+                  <button type="submit" class="btn btn-primary">+ Kích hoạt chụp định kỳ chạy ngầm</button>
+                </form>
+
+                <hr class="divider" />
+                <div class="section-title-row">
+                  <h4>Danh sách tác vụ chụp định kỳ</h4>
+                  <button id="stopAllSchedBtn" class="mini-btn danger">Dừng tất cả</button>
+                </div>
+                <div id="schedulesList" class="schedules-list"></div>
+              </div>
             </div>
           </div>
         </section>
@@ -670,8 +708,8 @@
           <span class="mob-nav-lbl">Thư viện <em id="mobMediaBadge" class="mob-badge">0</em></span>
         </button>
         <button type="button" class="mob-nav-item" data-view="schedules">
-          <span class="mob-nav-icon">🛰️</span>
-          <span class="mob-nav-lbl">Tự hành <em id="mobSchedBadge" class="mob-badge hidden">0</em></span>
+          <span class="mob-nav-icon">⚙️</span>
+          <span class="mob-nav-lbl">Cài đặt <em id="mobSchedBadge" class="mob-badge hidden">0</em></span>
         </button>
       </nav>
     </div>
@@ -772,6 +810,6 @@
 
   <div id="toastContainer" class="toast-container"></div>
   <script src="/ytPlayer.js?v=20261227-yt1"></script>
-  <script src="/app.js?v=20261227-yt1"></script>
+  <script src="/app.js?v=20261227-set1"></script>
 </body>
 </html>

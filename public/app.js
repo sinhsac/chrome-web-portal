@@ -461,6 +461,10 @@
         drawOverlayCanvas();
       });
     }
+    if (viewName === 'schedules') {
+      loadDbStats();
+      syncSettingsQuickButtons();
+    }
   }
 
   function toggleSplitLive() {
@@ -1108,7 +1112,7 @@
     }</button>
           <button type="button" class="mini-btn" data-act="crop-live-session" data-id="${escapeHtml(liveSes.id)}">✂️ Chọn vùng</button>
           <button type="button" class="mini-btn" data-act="snap-now">📸 Chụp</button>
-          <button type="button" class="mini-btn" data-act="mission-url" data-url="${escapeHtml(liveSes.url)}">🤖 Tự hành</button>
+          <button type="button" class="mini-btn" data-act="mission-url" data-url="${escapeHtml(liveSes.url)}">⏱️ Hẹn giờ quay</button>
           <button type="button" class="mini-btn" data-act="sched-url" data-url="${escapeHtml(liveSes.url)}">⏱️ Định kỳ</button>
           <button type="button" class="mini-btn" data-act="bookmark-url" data-url="${escapeHtml(liveSes.url)}" data-title="${escapeHtml(
       liveSes.title || ''
@@ -2406,7 +2410,7 @@
         });
         renderMissionStatus(res.status);
         $('msnUrl').value = '';
-        toast('🛰️ Robot đã nhận nhiệm vụ tự hành! Xem tiến độ ở thanh trên cùng & khung Chat.');
+        toast('▶️ Đã bật hẹn giờ quay video! Xem tiến độ ở thanh trên cùng & khung Chat.');
         switchView('chat');
       } catch (err) {
         toast(`Lỗi giao việc: ${err.message}`);
@@ -2985,6 +2989,57 @@
       state.schedules = res.schedules;
       renderSchedules();
       toast('⏸ Đã tạm dừng tất cả lịch chụp định kỳ');
+    });
+
+    function syncSettingsQuickButtons() {
+      $('setThemeLightBtn')?.classList.toggle('active', state.theme !== 'dark');
+      $('setThemeDarkBtn')?.classList.toggle('active', state.theme === 'dark');
+    }
+
+    async function loadDbStats() {
+      const box = $('dbSummary');
+      if (!box) return;
+      try {
+        const db = await api('/api/system/db');
+        const c = db.counts || {};
+        box.innerHTML = `
+          <div class="db-stats-grid">
+            <div class="db-stat-pill"><span>Engine</span><b>SQLite ${escapeHtml(db.version || '')}</b></div>
+            <div class="db-stat-pill"><span>Chế độ</span><b>${escapeHtml((db.journalMode || 'wal').toUpperCase())}</b></div>
+            <div class="db-stat-pill"><span>Tìm kiếm</span><b>${db.fts5 ? 'FTS5 (Không dấu)' : 'Cơ bản'}</b></div>
+            <div class="db-stat-pill"><span>Dung lượng DB</span><b>${formatBytes(db.sizeBytes || 0)}</b></div>
+            <div class="db-stat-pill"><span>Media</span><b>${c.media ?? 0}</b></div>
+            <div class="db-stat-pill"><span>Phiên URL</span><b>${c.sessions ?? 0}</b></div>
+            <div class="db-stat-pill"><span>Tin nhắn</span><b>${c.messages ?? 0}</b></div>
+            <div class="db-stat-pill"><span>Profiles</span><b>${c.profiles ?? 0}</b></div>
+          </div>
+          <div class="muted-xs" style="margin-top:8px">File: <code>${escapeHtml(db.dbFile || '')}</code></div>
+        `;
+      } catch (err) {
+        box.textContent = 'Không đọc được thông tin database: ' + (err.message || err);
+      }
+    }
+
+    $('refreshDbBtn')?.addEventListener('click', loadDbStats);
+    $('setThemeLightBtn')?.addEventListener('click', () => {
+      state.theme = 'light';
+      localStorage.setItem('mybrowser_theme_v2', 'light');
+      applyTheme('light');
+      $('themeToggleBtn').textContent = '🌙';
+      syncSettingsQuickButtons();
+    });
+    $('setThemeDarkBtn')?.addEventListener('click', () => {
+      state.theme = 'dark';
+      localStorage.setItem('mybrowser_theme_v2', 'dark');
+      applyTheme('dark');
+      $('themeToggleBtn').textContent = '☀️';
+      syncSettingsQuickButtons();
+    });
+    $('setOpenSwitcherBtn')?.addEventListener('click', () => {
+      $('switcherModalBtn')?.click();
+    });
+    $('setToggleLockBtn')?.addEventListener('click', () => {
+      $('controlLockBtn')?.click();
     });
 
     // System & Settings
