@@ -1428,7 +1428,26 @@ app.delete('/api/schedules/:id', requireAuth, (req, res) => {
 
 // ---- Media & System Routes ----
 app.get('/api/media', requireAuth, (req, res) => {
-  res.json({ media: store.state.media, storage: store.getStorageStats() });
+  const q = String(req.query.q || '').trim();
+  const type = String(req.query.type || 'all').trim();
+  const limit = Math.max(1, Math.min(500, Number(req.query.limit) || 200));
+  const media = q || type !== 'all' ? store.searchMedia(q, { type, limit }) : store.state.media;
+  res.json({ media, fts5: store.ftsEnabled, storage: store.getStorageStats() });
+});
+
+app.get('/api/search', requireAuth, (req, res) => {
+  const q = String(req.query.q || '').trim();
+  res.json({
+    query: q,
+    fts5: store.ftsEnabled,
+    media: store.searchMedia(q, { limit: 50 }),
+    sessions: store.searchSessions(q, 30),
+    messages: store.searchMessages(q, 30),
+  });
+});
+
+app.get('/api/system/db', requireAuth, (req, res) => {
+  res.json(store.getDbStats());
 });
 
 app.delete('/api/media/:id', requireAuth, (req, res) => {

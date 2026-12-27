@@ -193,7 +193,7 @@ chrome-web-portal/
 │   ├── cdpClient.js           # Lightweight Chrome DevTools Protocol WebSocket client & screencast
 │   ├── mediaService.js        # Screenshots, PDF export, FFmpeg H.264 recorder & timelapse builder
 │   ├── schedulerService.js    # Persistent background periodic capture scheduler
-│   └── stateStore.js          # Atomic JSON state store & storage retention quota manager
+│   └── stateStore.js          # Built-in SQLite 3.51 + WAL + FTS5 (diacritic-insensitive) state & search engine
 └── public/
     ├── index.html             # Responsive SPA shell (Chat, Live View, Gallery, Schedules)
     ├── styles.css             # Modern Light & Dark theme system
