@@ -633,7 +633,7 @@ class BrowserManager extends EventEmitter {
         '-f',
         'x11grab',
         '-draw_mouse',
-        '0',
+        '1',
         '-video_size',
         `${rw}x${rh}`,
         '-i',
