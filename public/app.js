@@ -423,8 +423,12 @@
     if (state.currentView === 'media-detail' && viewName !== 'media-detail') {
       stopDetailPlayer();
       state.activeMediaId = null;
-      if (!fromHistory && location.hash.startsWith('#/media/')) {
-        history.pushState(null, '', '#/');
+      if (!fromHistory) {
+        const url = new URL(location.href);
+        if (url.searchParams.has('media')) {
+          url.searchParams.delete('media');
+          history.pushState(null, '', url.pathname + url.search);
+        }
       }
     }
     state.currentView = viewName;
@@ -1364,8 +1368,12 @@
     const item = state.media[idx];
     state.activeMediaId = item.id;
 
-    if (pushUrl && location.hash !== `#/media/${item.id}`) {
-      history.pushState({ mediaId: item.id }, '', `#/media/${encodeURIComponent(item.id)}`);
+    if (pushUrl) {
+      const url = new URL(location.href);
+      if (url.searchParams.get('media') !== item.id) {
+        url.searchParams.set('media', item.id);
+        history.pushState({ mediaId: item.id }, '', url.pathname + url.search);
+      }
     }
 
     // Pause live screen WS frames while watching video so 100% of LAN Wi-Fi goes to playback
@@ -2284,13 +2292,10 @@
       renderSettingsForm();
       connectWs();
 
-      // Restore dedicated Media Detail Page if user refreshed or opened a direct #/media/<id> link
-      const mHash = location.hash.match(/^#\/media\/(.+)$/);
-      if (mHash) {
-        const mid = decodeURIComponent(mHash[1]);
-        if (state.media.some((x) => x.id === mid)) {
-          openMediaViewer(mid, { pushUrl: false });
-        }
+      // Restore dedicated Media Detail Page if user refreshed or opened a direct ?media=<id> link
+      const mid = new URLSearchParams(location.search).get('media');
+      if (mid && state.media.some((x) => x.id === mid)) {
+        openMediaViewer(mid, { pushUrl: false });
       }
     } catch (err) {
       console.warn('Bootstrap waiting for auth or server:', err.message);
@@ -3052,13 +3057,10 @@
       switchView('gallery');
     });
     window.addEventListener('popstate', () => {
-      const mHash = location.hash.match(/^#\/media\/(.+)$/);
-      if (mHash) {
-        const mid = decodeURIComponent(mHash[1]);
-        if (state.media.some((x) => x.id === mid)) {
-          openMediaViewer(mid, { pushUrl: false });
-          return;
-        }
+      const mid = new URLSearchParams(location.search).get('media');
+      if (mid && state.media.some((x) => x.id === mid)) {
+        openMediaViewer(mid, { pushUrl: false });
+        return;
       }
       if (state.currentView === 'media-detail') {
         switchView('gallery', { fromHistory: true });
