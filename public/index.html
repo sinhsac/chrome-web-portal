@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=20261227-r7" />
+  <link rel="stylesheet" href="/styles.css?v=20261227-r8" />
 </head>
 <body>
   <!-- Optional PIN Auth Overlay -->
@@ -257,16 +257,21 @@
               <button id="navReloadBtn" class="icon-btn-sm" title="Tải lại (F5)">↻</button>
 
               <form id="liveAddressForm" class="chrome-url-form">
-                <input
-                  type="text"
-                  id="liveUrlInput"
-                  inputmode="url"
-                  enterkeyhint="go"
-                  autocapitalize="off"
-                  placeholder="Nhập địa chỉ URL..."
-                  autocomplete="off"
-                />
-                <button type="submit" class="mini-btn">Đi</button>
+                <div class="chrome-url-wrap">
+                  <input
+                    type="text"
+                    id="liveUrlInput"
+                    inputmode="url"
+                    enterkeyhint="go"
+                    autocapitalize="off"
+                    autocorrect="off"
+                    spellcheck="false"
+                    placeholder="Nhập hoặc dán địa chỉ URL..."
+                    autocomplete="off"
+                  />
+                  <button type="button" id="clearLiveUrlBtn" class="chrome-url-clear" title="Xoá nhanh URL để nhập địa chỉ mới">✕</button>
+                </div>
+                <button type="submit" class="chrome-url-go">Đi ↵</button>
               </form>
 
               <button id="navScrollUpBtn" class="icon-btn-sm hide-xs" title="Cuộn lên">▲</button>
@@ -710,6 +715,6 @@
   </div>
 
   <div id="toastContainer" class="toast-container"></div>
-  <script src="/app.js?v=20261227-r7"></script>
+  <script src="/app.js?v=20261227-r8"></script>
 </body>
 </html>

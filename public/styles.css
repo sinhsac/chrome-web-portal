@@ -1322,20 +1322,97 @@ select {
 }
 .chrome-url-form {
   flex: 1;
-  min-width: 100px;
+  min-width: 120px;
   display: flex;
-  gap: 4px;
+  align-items: center;
+  gap: 5px;
 }
-.chrome-url-form input {
+.chrome-url-wrap {
+  position: relative;
   flex: 1;
   min-width: 0;
+  display: flex;
+  align-items: center;
+}
+.chrome-url-wrap input {
+  width: 100%;
   background: var(--bg-panel);
   color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 5px 9px;
-  font-size: 13px;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  padding: 7px 30px 7px 11px;
+  font-size: 13.5px;
   outline: none;
+}
+.chrome-url-wrap input:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px var(--primary-soft);
+}
+.chrome-url-clear {
+  position: absolute;
+  right: 5px;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 50%;
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.chrome-url-clear:active {
+  background: var(--red-soft);
+  color: var(--red);
+}
+.chrome-url-go {
+  border: none;
+  border-radius: 9px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 7px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.chrome-url-go:active {
+  background: var(--primary-hover);
+}
+
+@media (max-width: 768px) {
+  /* Mobile: give URL bar its own full-width row so typing & pasting URLs is effortless */
+  .chrome-navbar {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .chrome-url-form {
+    order: 10;
+    flex: 1 0 100%;
+    width: 100%;
+  }
+  .chrome-url-wrap input {
+    padding: 9px 34px 9px 12px;
+    font-size: 16px !important;
+  }
+  .chrome-url-clear {
+    width: 26px;
+    height: 26px;
+    right: 6px;
+  }
+  .chrome-url-go {
+    padding: 9px 14px;
+    font-size: 13.5px;
+  }
+  .chrome-navbar #liveModeSelect {
+    flex: 1;
+    min-width: 0;
+    max-width: none;
+  }
 }
 .mini-select {
   background: var(--bg-panel);

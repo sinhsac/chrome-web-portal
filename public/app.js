@@ -2669,11 +2669,26 @@
       toast('⭐ Đã lưu trang hiện tại vào Yêu thích');
     });
 
-    // Live Browser Toolbar
+    // Live Browser Toolbar (Full-width mobile URL bar w/ clear & auto-select)
+    const liveUrlInp = $('liveUrlInput');
+    liveUrlInp?.addEventListener('focus', () => {
+      setTimeout(() => {
+        try {
+          liveUrlInp.select();
+        } catch {}
+      }, 20);
+    });
+    $('clearLiveUrlBtn')?.addEventListener('click', () => {
+      if (!liveUrlInp) return;
+      liveUrlInp.value = '';
+      liveUrlInp.focus();
+    });
+
     $('liveAddressForm').addEventListener('submit', async (ev) => {
       ev.preventDefault();
-      const url = $('liveUrlInput').value.trim();
+      const url = liveUrlInp.value.trim();
       if (!url) return;
+      liveUrlInp.blur(); // hide mobile keyboard to immediately reveal page
       const active = state.tabs.find((t) => t.active) || state.tabs[0];
       if (active) {
         await api(`/api/tabs/${encodeURIComponent(active.id)}/navigate`, {
@@ -2683,6 +2698,7 @@
       } else {
         await api('/api/tabs/open', { method: 'POST', body: { url, newTab: true } });
       }
+      toast('🌐 Đang chuyển tới URL...');
     });
 
     $('navBackBtn').addEventListener('click', async () => {
