@@ -1081,18 +1081,25 @@
       </div>`;
   }
 
+  function mediaDownloadUrl(relPath) {
+    const base = mediaUrl(relPath);
+    if (!base) return '';
+    return base.includes('?') ? `${base}&dl=1` : `${base}?dl=1`;
+  }
+
   function buildChatMediaHtml(m) {
     const src = mediaUrl(m.relPath);
+    const dlSrc = mediaDownloadUrl(m.relPath);
     const thumb = m.thumbRelPath ? mediaUrl(m.thumbRelPath) : src;
     if (m.type === 'video' || m.type === 'timelapse') {
       return `
         <div class="chat-media-box">
-          <video controls preload="metadata" poster="${escapeHtml(thumb)}" src="${escapeHtml(src)}"></video>
+          <video controls preload="none" playsinline poster="${escapeHtml(thumb)}" src="${escapeHtml(src)}"></video>
           <div class="chat-media-bar">
             <span>${m.type === 'timelapse' ? '🎞️ Timelapse' : '🎬 Video MP4'} · ${formatBytes(m.sizeBytes)}</span>
             <div style="display:flex;gap:8px">
               <button class="mini-btn" data-act="open-viewer" data-id="${escapeHtml(m.id)}">⛶ Phóng to</button>
-              <a class="mini-btn" href="${escapeHtml(src)}" download="${escapeHtml(m.filename)}">⬇ Tải về</a>
+              <a class="mini-btn" href="${escapeHtml(dlSrc)}" download="${escapeHtml(m.filename)}">⬇ Tải về</a>
             </div>
           </div>
         </div>`;
@@ -1202,7 +1209,7 @@
             ${
               m.type === 'pdf'
                 ? '<div class="pdf-placeholder">📄</div>'
-                : `<img src="${escapeHtml(thumb)}" alt="${escapeHtml(m.title)}" loading="lazy" />`
+                : `<img src="${escapeHtml(thumb)}" alt="${escapeHtml(m.title)}" loading="lazy" decoding="async" />`
             }
             <span class="media-type-badge">${badgeMap[m.type] || m.type}</span>
             ${
@@ -1221,7 +1228,7 @@
               <button class="mini-btn" data-act="open-viewer" data-id="${escapeHtml(m.id)}">${
           m.type === 'video' || m.type === 'timelapse' ? '▶ Phát video' : '🔍 Xem'
         }</button>
-              <a class="mini-btn" href="${escapeHtml(src)}" download="${escapeHtml(m.filename)}">⬇ Tải</a>
+              <a class="mini-btn" href="${escapeHtml(mediaDownloadUrl(m.relPath))}" download="${escapeHtml(m.filename)}">⬇ Tải</a>
               ${
                 m.url
                   ? `<button class="mini-btn" data-act="open-bookmark" data-url="${escapeHtml(m.url)}">🌐 Mở URL</button>`
@@ -1331,14 +1338,20 @@
     const item = state.media.find((m) => m.id === mediaId);
     if (!item) return;
     const src = mediaUrl(item.relPath);
+    const dlSrc = mediaDownloadUrl(item.relPath);
     $('viewerTitle').textContent = item.title || item.filename;
     $('viewerMeta').textContent = `${item.filename} · ${formatBytes(item.sizeBytes)} · ${formatTime(item.createdAt)}`;
-    $('viewerDownloadBtn').href = src;
+    $('viewerDownloadBtn').href = dlSrc;
     $('viewerDownloadBtn').setAttribute('download', item.filename);
+
+    // Pause live screen WS frames while watching video so 100% of LAN Wi-Fi goes to playback
+    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+      state.ws.send(JSON.stringify({ type: 'subscribeLive', enabled: false, mode: state.liveMode }));
+    }
 
     const body = $('viewerBody');
     if (item.type === 'video' || item.type === 'timelapse') {
-      body.innerHTML = `<video controls autoplay playsinline src="${escapeHtml(src)}"></video>`;
+      body.innerHTML = `<video controls autoplay playsinline preload="auto" src="${escapeHtml(src)}"></video>`;
     } else if (item.type === 'screenshot') {
       body.innerHTML = `<img src="${escapeHtml(src)}" alt="${escapeHtml(item.title)}" />`;
     } else {
@@ -1350,6 +1363,7 @@
   function closeMediaViewer() {
     $('viewerBody').innerHTML = '';
     $('mediaModal').classList.add('hidden');
+    syncLiveSubscription();
   }
 
   // ---- Remote Desktop Viewport Camera (Zoom, Pan, Multi-Touch Pinch & 8-Handle ROI Crop) ----
@@ -1512,12 +1526,23 @@
     if (!rect) return 'new';
     const sr = screenRectToStageRect(rect);
     if (!sr) return 'new';
-    const hitRadius = 22; // generous touch-friendly radius
+
+    // 1. Prioritize big center move handle (✥) so dragging the whole ROI on mobile is effortless!
+    const cx = sr.x + sr.w / 2;
+    const cy = sr.y + sr.h / 2;
+    if (Math.hypot(stageX - cx, stageY - cy) <= 28) {
+      return 'move';
+    }
+
+    // 2. Corner & edge resize handles
+    const hitRadius = Math.min(18, Math.max(12, Math.min(sr.w, sr.h) * 0.22));
     for (const h of getCropHandles(sr)) {
       if (Math.hypot(stageX - h.x, stageY - h.y) <= hitRadius) {
         return h.id;
       }
     }
+
+    // 3. Anywhere else inside ROI moves the whole box
     if (stageX >= sr.x && stageX <= sr.x + sr.w && stageY >= sr.y && stageY <= sr.y + sr.h) {
       return 'move';
     }
@@ -1560,7 +1585,7 @@
         ctx.strokeRect(sr.x, sr.y, sr.w, sr.h);
         ctx.setLineDash([]);
 
-        // 8 Touch-Friendly Resize Handles (4 corners + 4 mid-edges) in crop mode
+        // 8 Touch-Friendly Resize Handles + Big Center Move Handle (✥) in crop mode
         if (state.canvasTool === 'crop' && !(state.recording && state.recording.active)) {
           for (const hPt of getCropHandles(sr)) {
             ctx.beginPath();
@@ -1571,6 +1596,24 @@
             ctx.strokeStyle = '#0f172a';
             ctx.stroke();
           }
+
+          // Center drag handle for effortless whole-ROI dragging on mobile
+          const cx = sr.x + sr.w / 2;
+          const cy = sr.y + sr.h / 2;
+          ctx.beginPath();
+          ctx.arc(cx, cy, 18, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.88)';
+          ctx.fill();
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = '#0f172a';
+          ctx.stroke();
+          ctx.fillStyle = '#0f172a';
+          ctx.font = 'bold 16px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('✥', cx, cy + 1);
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'alphabetic';
         }
 
         // Dimensions label pill
@@ -2558,9 +2601,31 @@
     });
     $('cropRedrawBtn')?.addEventListener('click', () => {
       setCanvasTool('crop');
-      toast('✂️ Kéo lại trên khung hình để chọn vùng mới');
+      toast('✥ Kéo tâm vàng để di chuyển cả khung, kéo 8 chấm tròn để đổi cỡ!');
     });
     $('cropClearQuickBtn')?.addEventListener('click', () => saveRecordRegion(null));
+
+    // D-Pad nudge buttons to shift entire ROI precisely (ideal near mobile screen edges!)
+    document.querySelectorAll('.nudge-btn[data-nudge]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!state.recordRegion) return;
+        if (state.recording && state.recording.active) {
+          return toast('⚠️ Hãy dừng quay trước khi dịch chuyển vùng ROI.');
+        }
+        const [dx, dy] = btn.dataset.nudge.split(',').map(Number);
+        const r = state.recordRegion;
+        const sw = state.screenWidth || 1920;
+        const sh = state.screenHeight || 1080;
+        const nx = Math.max(0, Math.min(sw - r.width, r.x + dx));
+        const ny = Math.max(0, Math.min(sh - r.height, r.y + dy));
+        const evenX = nx - (nx % 2);
+        const evenY = ny - (ny % 2);
+        state.recordRegion = { ...r, x: evenX, y: evenY };
+        renderRegionUi();
+        drawOverlayCanvas();
+        await api('/api/record/region', { method: 'POST', body: { region: state.recordRegion } });
+      });
+    });
 
     // Re-sync recording & tabs whenever user unlocks phone or switches back to browser tab
     document.addEventListener('visibilitychange', async () => {

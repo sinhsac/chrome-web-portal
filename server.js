@@ -1,6 +1,7 @@
 'use strict';
 
 require('dotenv').config();
+const fs = require('fs');
 const http = require('http');
 const path = require('path');
 const os = require('os');
@@ -110,10 +111,70 @@ function parseDurationToSeconds(str) {
 // ---- Static Frontend & Safe Media Streaming (Supports HTTP 206 Video Range Seeking) ----
 app.use(express.static(path.join(__dirname, 'public')));
 
-const mediaStaticOpts = { maxAge: '7d', acceptRanges: true };
-app.use('/media/recordings', requireAuth, express.static(store.dirs.recordings, mediaStaticOpts));
+const mediaStaticOpts = { maxAge: '7d', acceptRanges: true, immutable: true };
+
+// High-speed LAN MP4 streaming & download handler (256KB chunks, HTTP 206 Range, TCP_NODELAY)
+function serveFastVideoDir(baseDir) {
+  return (req, res) => {
+    const safeName = path.basename(decodeURIComponent(req.path || ''));
+    if (!safeName || safeName === '.' || safeName === '..') {
+      return res.status(404).end();
+    }
+    const filePath = path.join(baseDir, safeName);
+    if (!filePath.startsWith(baseDir) || !fs.existsSync(filePath)) {
+      return res.status(404).json({ error: 'Media file not found' });
+    }
+
+    const stat = fs.statSync(filePath);
+    const total = stat.size;
+    const ext = path.extname(safeName).toLowerCase();
+    const contentType = ext === '.mp4' ? 'video/mp4' : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : 'application/octet-stream';
+
+    if (req.socket && typeof req.socket.setNoDelay === 'function') {
+      req.socket.setNoDelay(true);
+    }
+
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (req.query.dl === '1') {
+      res.setHeader('Content-Disposition', `attachment; filename="${safeName.replace(/"/g, '')}"`);
+    }
+
+    const range = req.headers.range;
+    if (range) {
+      const match = /bytes=(\d*)-(\d*)/.exec(range);
+      if (!match) {
+        return res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+      }
+      const start = match[1] ? parseInt(match[1], 10) : 0;
+      const end = match[2] ? Math.min(total - 1, parseInt(match[2], 10)) : total - 1;
+      if (isNaN(start) || isNaN(end) || start > end || start >= total) {
+        return res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+      }
+      const chunkSize = end - start + 1;
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+      res.setHeader('Content-Length', chunkSize);
+      if (req.method === 'HEAD') return res.end();
+      const stream = fs.createReadStream(filePath, { start, end, highWaterMark: 256 * 1024 });
+      req.on('close', () => stream.destroy());
+      return stream.pipe(res);
+    }
+
+    res.status(200);
+    res.setHeader('Content-Length', total);
+    if (req.method === 'HEAD') return res.end();
+    const stream = fs.createReadStream(filePath, { highWaterMark: 256 * 1024 });
+    req.on('close', () => stream.destroy());
+    return stream.pipe(res);
+  };
+}
+
+app.use('/media/recordings', requireAuth, serveFastVideoDir(store.dirs.recordings));
+app.use('/media/timelapses', requireAuth, serveFastVideoDir(store.dirs.timelapses));
 app.use('/media/screenshots', requireAuth, express.static(store.dirs.screenshots, mediaStaticOpts));
-app.use('/media/timelapses', requireAuth, express.static(store.dirs.timelapses, mediaStaticOpts));
 app.use('/media/pdfs', requireAuth, express.static(store.dirs.pdfs, mediaStaticOpts));
 
 // ---- WebSocket Broadcast, Rover Smart Snapshot & Live Screen Streaming ----

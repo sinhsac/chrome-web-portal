@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=20261227-r6" />
+  <link rel="stylesheet" href="/styles.css?v=20261227-r7" />
 </head>
 <body>
   <!-- Optional PIN Auth Overlay -->
@@ -328,9 +328,15 @@
             <!-- Floating Crop Quick-Action Pill (Appears right on screen when a Crop Region is selected!) -->
             <div id="cropQuickBar" class="crop-quick-bar hidden">
               <span id="cropQuickLabel" class="crop-quick-lbl">✂ 640×400</span>
-              <button type="button" id="cropStartRecBtn" class="crop-act-btn rec">🔴 Quay vùng này</button>
+              <div class="nudge-group" title="Dịch chuyển toàn bộ khung ROI (từng bước 30px)">
+                <button type="button" class="nudge-btn" data-nudge="-30,0" title="Dịch trái">⬅</button>
+                <button type="button" class="nudge-btn" data-nudge="0,-30" title="Dịch lên">⬆</button>
+                <button type="button" class="nudge-btn" data-nudge="0,30" title="Dịch xuống">⬇</button>
+                <button type="button" class="nudge-btn" data-nudge="30,0" title="Dịch phải">➡</button>
+              </div>
+              <button type="button" id="cropStartRecBtn" class="crop-act-btn rec">🔴 Quay</button>
               <button type="button" id="cropSnapNowBtn" class="crop-act-btn">📸 Chụp</button>
-              <button type="button" id="cropRedrawBtn" class="crop-act-btn">✂️ Vẽ lại</button>
+              <button type="button" id="cropRedrawBtn" class="crop-act-btn">✥ Chỉnh</button>
               <button type="button" id="cropClearQuickBtn" class="crop-act-btn danger">✕ Bỏ</button>
             </div>
 
@@ -704,6 +710,6 @@
   </div>
 
   <div id="toastContainer" class="toast-container"></div>
-  <script src="/app.js?v=20261227-r6"></script>
+  <script src="/app.js?v=20261227-r7"></script>
 </body>
 </html>

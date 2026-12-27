@@ -855,6 +855,32 @@ select {
 .crop-act-btn.danger {
   color: #fca5a5;
 }
+.nudge-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: rgba(255, 255, 255, 0.08);
+  padding: 2px;
+  border-radius: 99px;
+  flex-shrink: 0;
+}
+.nudge-btn {
+  width: 26px;
+  height: 24px;
+  border: none;
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  border-radius: 50%;
+  font-size: 11px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.nudge-btn:active {
+  background: #f59e0b;
+  color: #0f172a;
+}
 
 .icon-btn,
 .icon-btn-sm {
