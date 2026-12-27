@@ -70,6 +70,9 @@ window.createYouTubePlayer = function createYouTubePlayer({
               <option value="1.25">1.25×</option>
               <option value="1.5">1.5×</option>
               <option value="2">2×</option>
+              <option value="3">3×</option>
+              <option value="4">4×</option>
+              <option value="8">8×</option>
             </select>
             <button type="button" class="ytp-btn" data-ytp="loop" title="Phát lặp lại">🔁</button>
             <button type="button" class="ytp-btn ytp-hide-xs" data-ytp="pip" title="Hình trong hình (PiP)">⧉</button>
@@ -117,7 +120,7 @@ window.createYouTubePlayer = function createYouTubePlayer({
     if (volSlider) volSlider.value = String(savedVol);
   }
   const savedSpeed = Number(localStorage.getItem('mybrowser_yt_speed'));
-  if (savedSpeed && [0.5, 0.75, 1, 1.25, 1.5, 2].includes(savedSpeed)) {
+  if (savedSpeed && [0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 8].includes(savedSpeed)) {
     video.playbackRate = savedSpeed;
     speedSel.value = String(savedSpeed);
   }
