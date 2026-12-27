@@ -34,6 +34,7 @@
     activeProfileId: 'default',
     servers: [],
     currentView: 'chat',
+    activeMediaId: null,
     splitLive: false,
     liveMode: 'rover', // 'rover' (0% stream, smart static snap) | 'rover-3s' | 'cdp' | 'x11'
     mission: { active: false },
@@ -403,15 +404,38 @@
   }
 
   // ---- View Navigation & Split View ----
-  function switchView(viewName) {
+  function stopDetailPlayer() {
+    const stage = $('detailStage');
+    if (stage) {
+      const v = stage.querySelector('video');
+      if (v) {
+        try {
+          v.pause();
+          v.removeAttribute('src');
+          v.load();
+        } catch {}
+      }
+      stage.innerHTML = '';
+    }
+  }
+
+  function switchView(viewName, { fromHistory = false } = {}) {
+    if (state.currentView === 'media-detail' && viewName !== 'media-detail') {
+      stopDetailPlayer();
+      state.activeMediaId = null;
+      if (!fromHistory && location.hash.startsWith('#/media/')) {
+        history.pushState(null, '', '#/');
+      }
+    }
     state.currentView = viewName;
     if (viewName !== 'chat') {
       state.splitLive = false;
       $('workspaceGrid').classList.remove('split-live');
       $('splitViewBtn').classList.remove('active');
     }
+    const navTarget = viewName === 'media-detail' ? 'gallery' : viewName;
     document.querySelectorAll('.nav-tab, .mob-nav-item').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.view === viewName);
+      btn.classList.toggle('active', btn.dataset.view === navTarget);
     });
     document.querySelectorAll('.view-panel').forEach((p) => {
       p.classList.toggle('active', p.id === `view-${viewName}`);
@@ -1333,37 +1357,106 @@
       : 'Đang TẮT mã PIN (nhập để bật)';
   }
 
-  // ---- Media Lightbox / Cinema Player ----
-  function openMediaViewer(mediaId) {
-    const item = state.media.find((m) => m.id === mediaId);
-    if (!item) return;
-    const src = mediaUrl(item.relPath);
-    const dlSrc = mediaDownloadUrl(item.relPath);
-    $('viewerTitle').textContent = item.title || item.filename;
-    $('viewerMeta').textContent = `${item.filename} · ${formatBytes(item.sizeBytes)} · ${formatTime(item.createdAt)}`;
-    $('viewerDownloadBtn').href = dlSrc;
-    $('viewerDownloadBtn').setAttribute('download', item.filename);
+  // ---- Dedicated Full-Page Media Detail & Cinema Player ----
+  function openMediaViewer(mediaId, { pushUrl = true } = {}) {
+    const idx = state.media.findIndex((m) => m.id === mediaId);
+    if (idx === -1) return;
+    const item = state.media[idx];
+    state.activeMediaId = item.id;
+
+    if (pushUrl && location.hash !== `#/media/${item.id}`) {
+      history.pushState({ mediaId: item.id }, '', `#/media/${encodeURIComponent(item.id)}`);
+    }
 
     // Pause live screen WS frames while watching video so 100% of LAN Wi-Fi goes to playback
     if (state.ws && state.ws.readyState === WebSocket.OPEN) {
       state.ws.send(JSON.stringify({ type: 'subscribeLive', enabled: false, mode: state.liveMode }));
     }
 
-    const body = $('viewerBody');
-    if (item.type === 'video' || item.type === 'timelapse') {
-      body.innerHTML = `<video controls autoplay playsinline preload="auto" src="${escapeHtml(src)}"></video>`;
-    } else if (item.type === 'screenshot') {
-      body.innerHTML = `<img src="${escapeHtml(src)}" alt="${escapeHtml(item.title)}" />`;
+    const src = mediaUrl(item.relPath);
+    const dlSrc = mediaDownloadUrl(item.relPath);
+    const poster = item.thumbRelPath ? mediaUrl(item.thumbRelPath) : '';
+    const typeLabels = {
+      video: '🎬 VIDEO MP4',
+      timelapse: '🎞️ TIMELAPSE',
+      screenshot: '📸 ẢNH CHỤP',
+      pdf: '📄 PDF',
+    };
+
+    $('detailTitle').textContent = item.title || item.filename;
+    $('detailTypeBadge').textContent = typeLabels[item.type] || item.type.toUpperCase();
+    $('detailFilename').textContent = item.relPath || item.filename;
+    $('detailDownloadBtn').href = dlSrc;
+    $('detailDownloadBtn').setAttribute('download', item.filename);
+
+    const openUrlBtn = $('detailOpenUrlBtn');
+    if (item.url) {
+      openUrlBtn.classList.remove('hidden');
+      openUrlBtn.dataset.url = item.url;
     } else {
-      body.innerHTML = `<iframe src="${escapeHtml(src)}" style="width:100%;height:78vh;border:none;background:#fff"></iframe>`;
+      openUrlBtn.classList.add('hidden');
     }
-    $('mediaModal').classList.remove('hidden');
+
+    const pills = [];
+    if (item.durationSec) pills.push(`⏱ ${formatDuration(item.durationSec)}`);
+    if (item.width && item.height) pills.push(`📐 ${item.width}×${item.height}`);
+    pills.push(`💾 ${formatBytes(item.sizeBytes)}`);
+    if (item.withAudio) pills.push('🔊 Có âm thanh');
+    if (item.domain) pills.push(`🌐 ${item.domain}`);
+    pills.push(`🕒 ${formatTime(item.createdAt)}`);
+    $('detailMetaPills').innerHTML = pills
+      .map((p) => `<span class="detail-pill">${escapeHtml(p)}</span>`)
+      .join('');
+
+    // Prev / Next buttons
+    const prevBtn = $('detailPrevBtn');
+    const nextBtn = $('detailNextBtn');
+    prevBtn.disabled = idx <= 0;
+    nextBtn.disabled = idx >= state.media.length - 1;
+    prevBtn.dataset.targetId = idx > 0 ? state.media[idx - 1].id : '';
+    nextBtn.dataset.targetId = idx < state.media.length - 1 ? state.media[idx + 1].id : '';
+
+    // Render full player stage
+    const stage = $('detailStage');
+    stopDetailPlayer();
+    if (item.type === 'video' || item.type === 'timelapse') {
+      stage.innerHTML = `<video controls autoplay playsinline preload="auto"${
+        poster ? ` poster="${escapeHtml(poster)}"` : ''
+      } src="${escapeHtml(src)}"></video>`;
+    } else if (item.type === 'screenshot') {
+      stage.innerHTML = `<img src="${escapeHtml(src)}" alt="${escapeHtml(item.title)}" />`;
+    } else {
+      stage.innerHTML = `<iframe src="${escapeHtml(src)}"></iframe>`;
+    }
+
+    // Related items sidebar (up to 16 recent items)
+    const relList = $('detailRelatedList');
+    relList.innerHTML = state.media
+      .slice(0, 16)
+      .map((m) => {
+        const thumb = m.thumbRelPath ? mediaUrl(m.thumbRelPath) : mediaUrl(m.relPath);
+        const isCurrent = m.id === item.id;
+        return `
+        <div class="detail-rel-item ${isCurrent ? 'active' : ''}" data-act="open-viewer" data-id="${escapeHtml(m.id)}">
+          ${
+            m.type === 'pdf'
+              ? '<div class="detail-rel-thumb" style="display:flex;align-items:center;justify-content:center;font-size:22px">📄</div>'
+              : `<img class="detail-rel-thumb" src="${escapeHtml(thumb)}" alt="" loading="lazy" decoding="async" />`
+          }
+          <div class="detail-rel-info">
+            <div class="detail-rel-title">${escapeHtml(m.title || m.filename)}</div>
+            <div class="muted-xs">${m.durationSec ? `${formatDuration(m.durationSec)} · ` : ''}${formatBytes(m.sizeBytes)}</div>
+          </div>
+        </div>`;
+      })
+      .join('');
+
+    switchView('media-detail', { fromHistory: true });
+    $('view-media-detail').querySelector('.detail-scroll')?.scrollTo({ top: 0 });
   }
 
   function closeMediaViewer() {
-    $('viewerBody').innerHTML = '';
-    $('mediaModal').classList.add('hidden');
-    syncLiveSubscription();
+    switchView('gallery');
   }
 
   // ---- Remote Desktop Viewport Camera (Zoom, Pan, Multi-Touch Pinch & 8-Handle ROI Crop) ----
@@ -2190,6 +2283,15 @@
       renderStorage();
       renderSettingsForm();
       connectWs();
+
+      // Restore dedicated Media Detail Page if user refreshed or opened a direct #/media/<id> link
+      const mHash = location.hash.match(/^#\/media\/(.+)$/);
+      if (mHash) {
+        const mid = decodeURIComponent(mHash[1]);
+        if (state.media.some((x) => x.id === mid)) {
+          openMediaViewer(mid, { pushUrl: false });
+        }
+      }
     } catch (err) {
       console.warn('Bootstrap waiting for auth or server:', err.message);
     }
@@ -2924,9 +3026,48 @@
       toast('✅ Đã lưu cấu hình hệ thống!');
     });
 
-    // Viewer Modal Close
-    $('viewerCloseBtn').addEventListener('click', closeMediaViewer);
-    $('mediaModal').addEventListener('click', (ev) => {
+    // Dedicated Media Detail Page controls & browser Back/Forward history
+    $('detailBackBtn')?.addEventListener('click', () => switchView('gallery'));
+    $('detailPrevBtn')?.addEventListener('click', () => {
+      const tid = $('detailPrevBtn').dataset.targetId;
+      if (tid) openMediaViewer(tid);
+    });
+    $('detailNextBtn')?.addEventListener('click', () => {
+      const tid = $('detailNextBtn').dataset.targetId;
+      if (tid) openMediaViewer(tid);
+    });
+    $('detailOpenUrlBtn')?.addEventListener('click', async () => {
+      const url = $('detailOpenUrlBtn').dataset.url;
+      if (!url) return;
+      await api('/api/chat', { method: 'POST', body: { text: url } });
+      switchView('chat');
+    });
+    $('detailDeleteBtn')?.addEventListener('click', async () => {
+      const id = state.activeMediaId;
+      if (!id) return;
+      await api(`/api/media/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      state.media = state.media.filter((m) => m.id !== id);
+      renderGallery();
+      toast('🗑 Đã xoá file khỏi /media/DATA/mybrowser');
+      switchView('gallery');
+    });
+    window.addEventListener('popstate', () => {
+      const mHash = location.hash.match(/^#\/media\/(.+)$/);
+      if (mHash) {
+        const mid = decodeURIComponent(mHash[1]);
+        if (state.media.some((x) => x.id === mid)) {
+          openMediaViewer(mid, { pushUrl: false });
+          return;
+        }
+      }
+      if (state.currentView === 'media-detail') {
+        switchView('gallery', { fromHistory: true });
+      }
+    });
+
+    // Viewer Modal Close (legacy fallback)
+    $('viewerCloseBtn')?.addEventListener('click', closeMediaViewer);
+    $('mediaModal')?.addEventListener('click', (ev) => {
       if (ev.target === $('mediaModal')) closeMediaViewer();
     });
 

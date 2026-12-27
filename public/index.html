@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=20261227-r8" />
+  <link rel="stylesheet" href="/styles.css?v=20261227-r9" />
 </head>
 <body>
   <!-- Optional PIN Auth Overlay -->
@@ -436,6 +436,44 @@
           </div>
         </section>
 
+        <!-- VIEW 3B: DEDICATED FULL-PAGE MEDIA DETAIL & CINEMA PLAYER (replaces popup modal) -->
+        <section id="view-media-detail" class="view-panel">
+          <div class="detail-topbar">
+            <button type="button" id="detailBackBtn" class="btn btn-tonal">⬅ Quay lại Thư viện</button>
+            <div class="detail-nav-btns">
+              <button type="button" id="detailPrevBtn" class="mini-btn" title="Mục trước">⏮ Trước</button>
+              <button type="button" id="detailNextBtn" class="mini-btn" title="Mục tiếp theo">Tiếp ⏭</button>
+            </div>
+          </div>
+
+          <div class="panel-container detail-scroll">
+            <div class="detail-layout">
+              <div class="detail-main">
+                <div id="detailStage" class="detail-stage"></div>
+
+                <div class="detail-info-card">
+                  <div class="detail-title-row">
+                    <h2 id="detailTitle">Chi tiết Video</h2>
+                    <span id="detailTypeBadge" class="status-badge open">VIDEO MP4</span>
+                  </div>
+                  <div id="detailMetaPills" class="detail-meta-pills"></div>
+                  <div id="detailFilename" class="muted-xs" style="word-break:break-all"></div>
+                  <div class="detail-actions-row">
+                    <a id="detailDownloadBtn" class="btn btn-primary" href="#" download>⬇ Tải về máy</a>
+                    <button type="button" id="detailOpenUrlBtn" class="btn btn-tonal hidden">🌐 Mở URL gốc</button>
+                    <button type="button" id="detailDeleteBtn" class="btn btn-ghost" style="color:var(--red);border-color:var(--red-soft)">🗑 Xoá file</button>
+                  </div>
+                </div>
+              </div>
+
+              <aside class="detail-related">
+                <div class="detail-related-head">📚 Các mục khác trong Thư viện</div>
+                <div id="detailRelatedList" class="detail-related-list"></div>
+              </aside>
+            </div>
+          </div>
+        </section>
+
         <!-- VIEW 4: AUTONOMOUS ROVER MISSIONS, PERIODIC SCHEDULES & SYSTEM MANAGEMENT -->
         <section id="view-schedules" class="view-panel">
           <div class="panel-container two-col-layout">
@@ -715,6 +753,6 @@
   </div>
 
   <div id="toastContainer" class="toast-container"></div>
-  <script src="/app.js?v=20261227-r8"></script>
+  <script src="/app.js?v=20261227-r9"></script>
 </body>
 </html>
