@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=20261227-ocr1" />
+  <link rel="stylesheet" href="/styles.css?v=20261227-split2" />
 </head>
 <body>
   <!-- Optional PIN Auth Overlay -->
@@ -123,12 +123,18 @@
 
           <!-- Background Video Recorder Control -->
           <div class="rec-control-group">
-            <button id="recToggleBtn" class="btn btn-rec" title="Quay video màn hình Chrome chạy ngầm">
+            <button type="button" id="recToggleBtn" class="btn btn-rec" title="Quay video màn hình Chrome chạy ngầm">
               <span class="rec-dot"></span>
               <span id="recBtnLabel">Quay</span>
             </button>
-            <button id="recSplit5Btn" class="btn btn-tonal rec-split-btn" title="Quay liên tục, tự cắt thành file MP4 mới mỗi 5 phút (xem qua Wi-Fi mượt hơn)">5p↻</button>
-            <button id="recSplit10Btn" class="btn btn-tonal rec-split-btn" title="Quay liên tục, tự cắt thành file MP4 mới mỗi 10 phút (xem qua Wi-Fi mượt hơn)">10p↻</button>
+            <button type="button" id="recSplit5Btn" class="btn btn-rec btn-rec-split" title="Quay liên tục, tự cắt thành file MP4 mới mỗi 5 phút (xem qua Wi-Fi mượt hơn)">
+              <span class="rec-dot"></span>
+              <span>5p</span>
+            </button>
+            <button type="button" id="recSplit10Btn" class="btn btn-rec btn-rec-split" title="Quay liên tục, tự cắt thành file MP4 mới mỗi 10 phút (xem qua Wi-Fi mượt hơn)">
+              <span class="rec-dot"></span>
+              <span>10p</span>
+            </button>
             <select id="recDurationSelect" class="rec-duration-select" title="Thời lượng tự dừng quay">
               <option value="0">Thủ công</option>
               <option value="60">1p</option>
@@ -342,6 +348,8 @@
                 <button type="button" class="nudge-btn" data-nudge="30,0" title="Dịch phải">➡</button>
               </div>
               <button type="button" id="cropStartRecBtn" class="crop-act-btn rec">🔴 Quay</button>
+              <button type="button" id="cropStartRec5Btn" class="crop-act-btn rec" title="Quay vùng này, tự cắt mỗi 5 phút">🔴 5p</button>
+              <button type="button" id="cropStartRec10Btn" class="crop-act-btn rec" title="Quay vùng này, tự cắt mỗi 10 phút">🔴 10p</button>
               <button type="button" id="cropSnapNowBtn" class="crop-act-btn">📸 Chụp</button>
               <button type="button" id="cropRedrawBtn" class="crop-act-btn">✥ Chỉnh</button>
               <button type="button" id="cropClearQuickBtn" class="crop-act-btn danger">✕ Bỏ</button>
@@ -916,6 +924,6 @@
   <div id="toastContainer" class="toast-container"></div>
   <script src="/ytPlayer.js?v=20261227-yt2"></script>
   <script src="/studio.js?v=20261227-ocr1"></script>
-  <script src="/app.js?v=20261227-split1"></script>
+  <script src="/app.js?v=20261227-split2"></script>
 </body>
 </html>

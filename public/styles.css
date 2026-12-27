@@ -383,19 +383,17 @@ select {
   overflow: hidden;
   flex-shrink: 0;
 }
-.rec-split-btn {
-  padding: 7px 8px;
-  font-size: 12px;
-  font-weight: 700;
-  border-radius: 0;
-  border: none;
+.btn-rec-split {
   border-left: 1px solid var(--border);
-  background: transparent;
-  color: var(--text);
+  padding: 7px 9px;
+  font-size: 12.5px;
+  font-weight: 700;
   white-space: nowrap;
+  flex-shrink: 0;
 }
-.rec-split-btn:hover {
-  background: var(--bg-soft);
+.btn-rec-split:hover {
+  background: var(--red-soft);
+  color: var(--red);
 }
 .btn-rec {
   border-radius: 0;

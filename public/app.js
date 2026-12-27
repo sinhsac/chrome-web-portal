@@ -803,6 +803,10 @@
   async function startRecordingFlow(customDurationSec = null, splitEverySec = 0) {
     if (state.recBusy) return;
     if (state.recording && state.recording.active) {
+      if (splitEverySec > 0) {
+        toast('ℹ️ Đang có phiên quay chạy — bấm "⏹ DỪNG & LƯU" trước khi quay tự cắt.');
+        return;
+      }
       return stopRecordingFlow();
     }
     state.recBusy = true;
@@ -2780,6 +2784,8 @@
 
     // Floating Crop Quick-Action Bar buttons
     $('cropStartRecBtn')?.addEventListener('click', () => startRecordingFlow());
+    $('cropStartRec5Btn')?.addEventListener('click', () => startRecordingFlow(0, 300));
+    $('cropStartRec10Btn')?.addEventListener('click', () => startRecordingFlow(0, 600));
     $('cropSnapNowBtn')?.addEventListener('click', async () => {
       if (!state.recordRegion) return;
       toast('📸 Đang chụp ảnh vùng đã chọn...');
