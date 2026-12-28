@@ -17,6 +17,7 @@ const { MissionService } = require('./src/missionService');
 const { ControlLock } = require('./src/controlLock');
 const { ProfileManager } = require('./src/profileManager');
 const { OcrService } = require('./src/ocrService');
+const portalAuth = require('./src/portalAuth');
 
 const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT) || 3456;
@@ -65,20 +66,77 @@ function makeAuthToken(pinHash) {
   return crypto.createHmac('sha256', 'mybrowser-portal-key').update(pinHash).digest('hex');
 }
 
+function isPortalAuthEnabled() {
+  return process.env.PORTAL_AUTH_ENABLED === 'true' || Boolean(store.state.settings.portalAuthEnabled);
+}
+
+function getAuthApiBase() {
+  return portalAuth.normalizeBase(
+    store.state.settings.authApiBase || process.env.AUTH_API_BASE || 'https://hotrogiaiphapso.info'
+  );
+}
+
+function getAllowNonAdmin() {
+  return process.env.ALLOW_REMOTE_USERS === 'true' || Boolean(store.state.settings.allowNonAdminUsers);
+}
+
+function getAuthMode() {
+  if (isPortalAuthEnabled()) return 'portal';
+  if (store.state.settings.pinHash) return 'pin';
+  return 'none';
+}
+
 function isAuthRequired() {
-  return Boolean(store.state.settings.pinHash);
+  return getAuthMode() !== 'none';
 }
 
-function checkRequestAuth(req) {
-  if (!isAuthRequired()) return true;
-  const expected = makeAuthToken(store.state.settings.pinHash);
-  const headerToken = req.headers['x-portal-token'] || req.query.token || '';
-  return headerToken === expected;
+function setAuthCookie(req, res, token) {
+  const isHttps = req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https');
+  const parts = [
+    `mybrowser_auth=${encodeURIComponent(token || '')}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    'Max-Age=604800',
+  ];
+  if (isHttps) parts.push('Secure');
+  res.setHeader('Set-Cookie', parts.join('; '));
 }
 
-function requireAuth(req, res, next) {
-  if (checkRequestAuth(req)) return next();
-  return res.status(401).json({ error: 'Yêu cầu mã PIN truy cập', authRequired: true });
+function clearAuthCookie(res) {
+  res.setHeader('Set-Cookie', 'mybrowser_auth=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+}
+
+async function checkRequestAuthAsync(req) {
+  const mode = getAuthMode();
+  if (mode === 'none') return { ok: true, user: null, token: '', mode };
+  if (mode === 'pin') {
+    const expected = makeAuthToken(store.state.settings.pinHash);
+    const headerToken = portalAuth.extractToken(req);
+    return { ok: headerToken === expected, user: null, token: headerToken, mode };
+  }
+  const token = portalAuth.extractToken(req);
+  if (!token) return { ok: false, status: 401, error: 'Vui lòng đăng nhập bằng tài khoản hotrogiaiphapso.info.', mode };
+  const check = await portalAuth.verifyToken(token, {
+    baseUrl: getAuthApiBase(),
+    allowNonAdmin: getAllowNonAdmin(),
+  });
+  return { ok: check.valid, status: check.status, error: check.error, user: check.user || null, token, mode };
+}
+
+async function requireAuth(req, res, next) {
+  const check = await checkRequestAuthAsync(req);
+  if (check.ok) {
+    req.user = check.user;
+    req.authToken = check.token;
+    return next();
+  }
+  const mode = check.mode || getAuthMode();
+  return res.status(check.status || 401).json({
+    error: check.error || (mode === 'portal' ? 'Vui lòng đăng nhập bằng tài khoản hotrogiaiphapso.info.' : 'Yêu cầu mã PIN truy cập'),
+    authRequired: true,
+    authMode: mode,
+  });
 }
 
 function getLanAddresses() {
@@ -486,8 +544,27 @@ missionService.on('missionStatus', (status) => {
 
 wss.on('connection', (ws, req) => {
   const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  const token = urlObj.searchParams.get('token') || '';
-  ws.authed = !isAuthRequired() || token === makeAuthToken(store.state.settings.pinHash);
+  const cookies = portalAuth.parseCookies(req.headers?.cookie || '');
+  const token = urlObj.searchParams.get('token') || cookies.mybrowser_auth || '';
+  const mode = getAuthMode();
+  ws.authed = mode === 'none';
+  if (mode === 'pin') {
+    ws.authed = token === makeAuthToken(store.state.settings.pinHash);
+  } else if (mode === 'portal' && token) {
+    portalAuth
+      .verifyToken(token, { baseUrl: getAuthApiBase(), allowNonAdmin: getAllowNonAdmin() })
+      .then((check) => {
+        ws.authed = check.valid;
+        if (!check.valid) {
+          try {
+            ws.close(4401, 'Unauthorized');
+          } catch {}
+        }
+      })
+      .catch(() => {
+        ws.authed = false;
+      });
+  }
   ws.clientId = String(urlObj.searchParams.get('clientId') || '').trim().slice(0, 64) || null;
   ws.clientName = String(urlObj.searchParams.get('clientName') || 'Thiết bị LAN').trim().slice(0, 40) || 'Thiết bị LAN';
   ws.liveSubscribed = false;
@@ -880,26 +957,94 @@ async function handleChatInput(rawInput, options = {}) {
 }
 
 // ---- Auth & Bootstrap Routes ----
-app.get('/api/auth/check', (req, res) => {
+app.get('/api/auth/check', async (req, res) => {
+  const check = await checkRequestAuthAsync(req);
   res.json({
     authRequired: isAuthRequired(),
-    authenticated: checkRequestAuth(req),
+    authenticated: check.ok,
+    authMode: getAuthMode(),
+    portalAuthEnabled: isPortalAuthEnabled(),
+    authApiBase: getAuthApiBase(),
+    allowNonAdminUsers: getAllowNonAdmin(),
+    user: check.user || null,
   });
 });
 
-app.post('/api/auth/login', (req, res) => {
-  const { pin } = req.body || {};
+app.post('/api/auth/login', async (req, res) => {
+  const { pin, username, password } = req.body || {};
+  const mode = getAuthMode();
+
+  // Portal SSO login (hotrogiaiphapso.info JWT API)
+  if ((username && password) || mode === 'portal') {
+    const u = String(username || '').trim();
+    const p = String(password || '');
+    if (!u || !p) {
+      return res.status(400).json({ error: 'Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu hotrogiaiphapso.info.' });
+    }
+    const baseUrl = getAuthApiBase();
+    try {
+      const upstream = await portalAuth.callAuthApi(baseUrl, '/login', {
+        method: 'POST',
+        body: { username: u, password: p },
+      });
+      if (!upstream.ok || !upstream.data?.token) {
+        return res.status(upstream.status || 401).json({
+          error: upstream.data?.error || 'Sai tên đăng nhập hoặc mật khẩu hotrogiaiphapso.info.',
+          retry_after: upstream.data?.retry_after,
+        });
+      }
+      const { token, expires_in, user } = upstream.data;
+      if (!portalAuth.isUserAllowed(user, { allowNonAdmin: getAllowNonAdmin() })) {
+        portalAuth.callAuthApi(baseUrl, '/logout', { method: 'POST', token }).catch(() => {});
+        return res.status(403).json({
+          error: 'Truy cập bị từ chối: Hệ thống hiện chỉ cho phép tài khoản quyền admin.',
+        });
+      }
+      const check = await portalAuth.verifyToken(token, {
+        baseUrl,
+        allowNonAdmin: getAllowNonAdmin(),
+        bypassCache: true,
+      });
+      if (!check.valid) {
+        portalAuth.callAuthApi(baseUrl, '/logout', { method: 'POST', token }).catch(() => {});
+        return res.status(check.status || 403).json({ error: check.error });
+      }
+      setAuthCookie(req, res, token);
+      return res.json({
+        ok: true,
+        token,
+        expires_in,
+        user: check.user,
+        authMode: 'portal',
+      });
+    } catch (err) {
+      return res.status(502).json({
+        error: `Không thể kết nối tới dịch vụ Auth (${baseUrl}): ${err.message}`,
+      });
+    }
+  }
+
+  // Legacy local PIN login
   if (!isAuthRequired()) {
-    return res.json({ ok: true, token: '' });
+    return res.json({ ok: true, token: '', authMode: 'none' });
   }
   const hashed = hashPin(pin || '');
   if (hashed !== store.state.settings.pinHash) {
     return res.status(401).json({ error: 'Mã PIN không chính xác' });
   }
-  return res.json({
-    ok: true,
-    token: makeAuthToken(store.state.settings.pinHash),
-  });
+  const token = makeAuthToken(store.state.settings.pinHash);
+  setAuthCookie(req, res, token);
+  return res.json({ ok: true, token, authMode: 'pin' });
+});
+
+app.post('/api/auth/logout', async (req, res) => {
+  const token = portalAuth.extractToken(req);
+  if (token && isPortalAuthEnabled()) {
+    portalAuth.invalidateToken(token);
+    portalAuth.callAuthApi(getAuthApiBase(), '/logout', { method: 'POST', token }).catch(() => {});
+  }
+  clearAuthCookie(res);
+  res.json({ ok: true });
 });
 
 app.get('/api/bootstrap', requireAuth, async (req, res) => {
@@ -1549,6 +1694,11 @@ app.post('/api/settings', requireAuth, (req, res) => {
   if (body.recordAudio !== undefined) s.recordAudio = Boolean(body.recordAudio);
   if (body.retentionMaxGB !== undefined) s.retentionMaxGB = Math.max(0, Number(body.retentionMaxGB) || 0);
   if (body.retentionMaxDays !== undefined) s.retentionMaxDays = Math.max(0, Number(body.retentionMaxDays) || 0);
+  if (body.portalAuthEnabled !== undefined) s.portalAuthEnabled = Boolean(body.portalAuthEnabled);
+  if (body.allowNonAdminUsers !== undefined) s.allowNonAdminUsers = Boolean(body.allowNonAdminUsers);
+  if (body.authApiBase !== undefined && String(body.authApiBase).trim()) {
+    s.authApiBase = portalAuth.normalizeBase(body.authApiBase);
+  }
 
   let newToken = null;
   if (body.newPin !== undefined) {
@@ -1565,6 +1715,9 @@ app.post('/api/settings', requireAuth, (req, res) => {
     token: newToken,
     settings: {
       ...s,
+      portalAuthEnabled: isPortalAuthEnabled(),
+      authApiBase: getAuthApiBase(),
+      allowNonAdminUsers: getAllowNonAdmin(),
       pinEnabled: Boolean(s.pinHash),
       pinHash: undefined,
     },

@@ -185,16 +185,20 @@
       'x-client-name': encodeURIComponent(state.clientName || 'Thiết bị LAN'),
       ...(opts.headers || {}),
     };
-    if (state.token) headers['x-portal-token'] = state.token;
+    if (state.token) {
+      headers['x-portal-token'] = state.token;
+      headers.Authorization = `Bearer ${state.token}`;
+    }
     const res = await fetch(path, {
       ...opts,
+      credentials: 'same-origin',
       headers,
       body: opts.body ? JSON.stringify(opts.body) : undefined,
     });
     const data = await res.json().catch(() => ({}));
     if (res.status === 401 && data.authRequired) {
-      $('authModal').classList.remove('hidden');
-      throw new Error('Cần xác thực mã PIN');
+      showAuthModal(data.authMode || state.authMode || 'pin');
+      throw new Error(data.error || 'Cần đăng nhập');
     }
     if (res.status === 423 && data.controlLock) {
       renderControlLock(data.controlLock);
@@ -1405,6 +1409,41 @@
     `;
   }
 
+  function showAuthModal(mode = 'pin') {
+    state.authMode = mode;
+    const isPortal = mode === 'portal';
+    const portalFields = $('authPortalFields');
+    const pinFields = $('authPinFields');
+    const sub = $('authSubtitle');
+    if (portalFields) {
+      portalFields.classList.toggle('hidden', !isPortal);
+      portalFields.style.display = isPortal ? 'flex' : 'none';
+    }
+    if (pinFields) pinFields.classList.toggle('hidden', isPortal);
+    if (sub) {
+      sub.textContent = isPortal
+        ? 'Đăng nhập bằng tài khoản hotrogiaiphapso.info (tương tự myai.hotrogiaiphapso.info)'
+        : 'Nhập mã PIN để điều khiển trình duyệt Chrome máy chủ';
+    }
+    $('authModal')?.classList.remove('hidden');
+  }
+
+  function renderAuthUserRow(user) {
+    const row = $('authSessionRow');
+    if (!row) return;
+    if (user && user.username) {
+      row.classList.remove('hidden');
+      if ($('authUserLabel')) $('authUserLabel').textContent = `👤 ${user.username}`;
+      if ($('authUserRole')) $('authUserRole').textContent = `Quyền: ${user.role || 'user'} · hotrogiaiphapso.info`;
+    } else if (state.authMode === 'pin' && state.token) {
+      row.classList.remove('hidden');
+      if ($('authUserLabel')) $('authUserLabel').textContent = '🔒 Đang dùng mã PIN LAN';
+      if ($('authUserRole')) $('authUserRole').textContent = 'Chế độ xác thực cục bộ';
+    } else {
+      row.classList.add('hidden');
+    }
+  }
+
   function renderSettingsForm() {
     const s = state.settings || {};
     $('openNewTabCheck').checked = s.openInNewTab !== false;
@@ -1414,6 +1453,8 @@
     $('setRetGB').value = s.retentionMaxGB || 0;
     $('setAudio').checked = s.recordAudio !== false;
     $('setAutoSnap').checked = s.autoSnapOnOpen !== false;
+    if ($('setPortalAuth')) $('setPortalAuth').checked = Boolean(s.portalAuthEnabled);
+    if ($('setAllowNonAdmin')) $('setAllowNonAdmin').checked = Boolean(s.allowNonAdminUsers);
     $('setPin').placeholder = s.pinEnabled
       ? 'Đang BẬT mã PIN (nhập trống để tắt)'
       : 'Đang TẮT mã PIN (nhập để bật)';
@@ -2348,6 +2389,14 @@
   // ---- Bootstrap & Global Event Delegation ----
   async function bootstrap() {
     try {
+      const check = await api('/api/auth/check');
+      state.authMode = check.authMode || 'none';
+      state.authUser = check.user || null;
+      renderAuthUserRow(state.authUser);
+      if (check.authRequired && !check.authenticated) {
+        showAuthModal(check.authMode || 'pin');
+        return;
+      }
       const data = await api('/api/bootstrap');
       $('authModal').classList.add('hidden');
 
@@ -2614,19 +2663,41 @@
     $('authForm').addEventListener('submit', async (ev) => {
       ev.preventDefault();
       try {
+        const isPortal = state.authMode === 'portal';
+        const body = isPortal
+          ? {
+              username: $('authUsernameInput')?.value.trim() || '',
+              password: $('authPasswordInput')?.value || '',
+            }
+          : { pin: $('pinInput').value };
         const res = await api('/api/auth/login', {
           method: 'POST',
-          body: { pin: $('pinInput').value },
+          body,
         });
         state.token = res.token || '';
+        state.authUser = res.user || null;
         localStorage.setItem('mybrowser_token', state.token);
         $('authError').classList.add('hidden');
-        $('pinInput').value = '';
+        if ($('pinInput')) $('pinInput').value = '';
+        if ($('authPasswordInput')) $('authPasswordInput').value = '';
+        renderAuthUserRow(state.authUser);
         await bootstrap();
       } catch (err) {
         $('authError').textContent = err.message;
         $('authError').classList.remove('hidden');
       }
+    });
+
+    $('authLogoutBtn')?.addEventListener('click', async () => {
+      try {
+        await api('/api/auth/logout', { method: 'POST' });
+      } catch {}
+      state.token = '';
+      state.authUser = null;
+      localStorage.removeItem('mybrowser_token');
+      renderAuthUserRow(null);
+      showAuthModal(state.authMode || 'portal');
+      toast('Đã đăng xuất');
     });
 
     // Chat submit & Quick Chips
@@ -3169,6 +3240,8 @@
         recordAudio: $('setAudio').checked,
         retentionMaxDays: Number($('setRetDays').value) || 0,
         retentionMaxGB: Number($('setRetGB').value) || 0,
+        portalAuthEnabled: Boolean($('setPortalAuth')?.checked),
+        allowNonAdminUsers: Boolean($('setAllowNonAdmin')?.checked),
       };
       if (pinVal !== '') {
         body.newPin = pinVal === 'off' ? '' : pinVal;

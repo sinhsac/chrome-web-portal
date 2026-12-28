@@ -15,14 +15,20 @@
   <link rel="stylesheet" href="/styles.css?v=20261227-fixcls1" />
 </head>
 <body>
-  <!-- Optional PIN Auth Overlay -->
+  <!-- Auth Overlay (hotrogiaiphapso.info SSO or local LAN PIN) -->
   <div id="authModal" class="modal hidden">
     <div class="modal-card auth-card">
       <div class="brand-badge">🌐</div>
       <h2>MyBrowser Web Portal</h2>
-      <p class="muted">Nhập mã PIN để điều khiển trình duyệt Chrome máy chủ</p>
+      <p id="authSubtitle" class="muted">Đăng nhập để điều khiển trình duyệt Chrome máy chủ</p>
       <form id="authForm">
-        <input type="password" id="pinInput" placeholder="Nhập mã PIN..." autocomplete="current-password" required />
+        <div id="authPortalFields" class="hidden" style="display:flex;flex-direction:column;gap:8px">
+          <input type="text" id="authUsernameInput" placeholder="Tên đăng nhập hotrogiaiphapso.info" autocomplete="username" autocapitalize="off" />
+          <input type="password" id="authPasswordInput" placeholder="Mật khẩu" autocomplete="current-password" />
+        </div>
+        <div id="authPinFields">
+          <input type="password" id="pinInput" placeholder="Nhập mã PIN..." autocomplete="current-password" />
+        </div>
         <button type="submit" class="btn btn-primary w-full">Đăng nhập</button>
       </form>
       <p id="authError" class="error-text hidden"></p>
@@ -646,6 +652,21 @@
                     <input type="password" id="setPin" placeholder="Không đổi / Nhập PIN mới..." />
                   </div>
                   <label class="checkbox-line">
+                    <input type="checkbox" id="setPortalAuth" />
+                    <span>Đăng nhập bằng tài khoản <b>hotrogiaiphapso.info</b> (giống myai.hotrogiaiphapso.info)</span>
+                  </label>
+                  <label class="checkbox-line">
+                    <input type="checkbox" id="setAllowNonAdmin" />
+                    <span>Cho phép tài khoản user thường active (mặc định chỉ Admin)</span>
+                  </label>
+                  <div id="authSessionRow" class="settings-quick-row hidden" style="margin-top:4px">
+                    <div>
+                      <div class="settings-quick-title" id="authUserLabel">Đã đăng nhập</div>
+                      <div class="muted-xs" id="authUserRole"></div>
+                    </div>
+                    <button type="button" id="authLogoutBtn" class="mini-btn danger">Đăng xuất</button>
+                  </div>
+                  <label class="checkbox-line">
                     <input type="checkbox" id="setAudio" checked />
                     <span>Thu kèm âm thanh trình duyệt khi quay video (Virtual Audio Sink)</span>
                   </label>
@@ -924,6 +945,6 @@
   <div id="toastContainer" class="toast-container"></div>
   <script src="/ytPlayer.js?v=20261227-yt3"></script>
   <script src="/studio.js?v=20261227-ocr1"></script>
-  <script src="/app.js?v=20261227-split3"></script>
+  <script src="/app.js?v=20261228-sso1"></script>
 </body>
 </html>
