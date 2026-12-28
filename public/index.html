@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=20261227-fixcls1" />
+  <link rel="stylesheet" href="/styles.css?v=20261228-sso2" />
 </head>
 <body>
   <!-- Auth Overlay (hotrogiaiphapso.info SSO or local LAN PIN) -->
@@ -21,15 +21,15 @@
       <div class="brand-badge">🌐</div>
       <h2>MyBrowser Web Portal</h2>
       <p id="authSubtitle" class="muted">Đăng nhập để điều khiển trình duyệt Chrome máy chủ</p>
-      <form id="authForm">
-        <div id="authPortalFields" class="hidden" style="display:flex;flex-direction:column;gap:8px">
-          <input type="text" id="authUsernameInput" placeholder="Tên đăng nhập hotrogiaiphapso.info" autocomplete="username" autocapitalize="off" />
+      <form id="authForm" class="auth-form">
+        <div id="authPortalFields" class="auth-fields hidden">
+          <input type="text" id="authUsernameInput" placeholder="Tên đăng nhập hotrogiaiphapso.info" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" />
           <input type="password" id="authPasswordInput" placeholder="Mật khẩu" autocomplete="current-password" />
         </div>
-        <div id="authPinFields">
-          <input type="password" id="pinInput" placeholder="Nhập mã PIN..." autocomplete="current-password" />
+        <div id="authPinFields" class="auth-fields">
+          <input type="password" id="pinInput" placeholder="Nhập mã PIN..." autocomplete="current-password" inputmode="numeric" />
         </div>
-        <button type="submit" class="btn btn-primary w-full">Đăng nhập</button>
+        <button type="submit" id="authSubmitBtn" class="btn btn-primary w-full auth-submit-btn">Đăng nhập</button>
       </form>
       <p id="authError" class="error-text hidden"></p>
     </div>
@@ -945,6 +945,6 @@
   <div id="toastContainer" class="toast-container"></div>
   <script src="/ytPlayer.js?v=20261227-yt3"></script>
   <script src="/studio.js?v=20261227-ocr1"></script>
-  <script src="/app.js?v=20261228-sso1"></script>
+  <script src="/app.js?v=20261228-sso2"></script>
 </body>
 </html>

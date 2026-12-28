@@ -1415,16 +1415,14 @@
     const portalFields = $('authPortalFields');
     const pinFields = $('authPinFields');
     const sub = $('authSubtitle');
-    if (portalFields) {
-      portalFields.classList.toggle('hidden', !isPortal);
-      portalFields.style.display = isPortal ? 'flex' : 'none';
-    }
+    if (portalFields) portalFields.classList.toggle('hidden', !isPortal);
     if (pinFields) pinFields.classList.toggle('hidden', isPortal);
     if (sub) {
       sub.textContent = isPortal
         ? 'Đăng nhập bằng tài khoản hotrogiaiphapso.info (tương tự myai.hotrogiaiphapso.info)'
         : 'Nhập mã PIN để điều khiển trình duyệt Chrome máy chủ';
     }
+    $('authError')?.classList.add('hidden');
     $('authModal')?.classList.remove('hidden');
   }
 
@@ -2662,29 +2660,45 @@
     // Auth Login
     $('authForm').addEventListener('submit', async (ev) => {
       ev.preventDefault();
+      const submitBtn = $('authSubmitBtn');
+      const errEl = $('authError');
+      const isPortal =
+        state.authMode === 'portal' ||
+        ($('authPortalFields') && !$('authPortalFields').classList.contains('hidden'));
+      if (errEl) errEl.classList.add('hidden');
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = '⏳ Đang đăng nhập...';
+      }
       try {
-        const isPortal = state.authMode === 'portal';
         const body = isPortal
           ? {
               username: $('authUsernameInput')?.value.trim() || '',
               password: $('authPasswordInput')?.value || '',
             }
-          : { pin: $('pinInput').value };
+          : { pin: $('pinInput')?.value || '' };
         const res = await api('/api/auth/login', {
           method: 'POST',
           body,
         });
         state.token = res.token || '';
         state.authUser = res.user || null;
+        if (res.authMode) state.authMode = res.authMode;
         localStorage.setItem('mybrowser_token', state.token);
-        $('authError').classList.add('hidden');
         if ($('pinInput')) $('pinInput').value = '';
         if ($('authPasswordInput')) $('authPasswordInput').value = '';
         renderAuthUserRow(state.authUser);
         await bootstrap();
       } catch (err) {
-        $('authError').textContent = err.message;
-        $('authError').classList.remove('hidden');
+        if (errEl) {
+          errEl.textContent = err.message || 'Đăng nhập thất bại';
+          errEl.classList.remove('hidden');
+        }
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Đăng nhập';
+        }
       }
     });
 

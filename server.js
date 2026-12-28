@@ -1,5 +1,6 @@
 'use strict';
 
+require('dns').setDefaultResultOrder('ipv4first');
 require('dotenv').config();
 const fs = require('fs');
 const http = require('http');
